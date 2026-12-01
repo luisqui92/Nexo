@@ -11,10 +11,13 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 import accounts
 import crm_repository
 from .persistence import read_snapshot
+from .postgres import authenticated_page, DatabaseUnavailable
 
 
-def create_app(db_path, *, basic_password=None):
-    path = Path(db_path)
+def create_app(db_path=None, *, postgres_dsn=None, basic_password=None):
+    if (db_path is None) == (postgres_dsn is None):
+        raise ValueError('Configure exactly one laboratory database')
+    path = Path(db_path) if db_path is not None else None
     app = FastAPI(title='Nexo Core v2 (laboratorio)', docs_url=None,
                   redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['localhost', '127.0.0.1'])
@@ -46,22 +49,24 @@ def create_app(db_path, *, basic_password=None):
             if not valid:
                 return error(401, 'Acceso no autorizado', {'WWW-Authenticate': 'Basic realm="Nexo"'})
         try:
+            params = {}
+            for key, value in request.query_params.multi_items():
+                params.setdefault(key, []).append(value)
+            if postgres_dsn is not None:
+                return authenticated_page(postgres_dsn, request.headers, kind, params)
             with read_snapshot(path) as conn:
                 user = accounts.current_user(conn, request.headers)
                 if not user:
                     return error(401, 'Iniciá sesión para abrir tu panel.')
                 if kind not in crm_repository.KINDS:
                     return error(404, 'Ruta no encontrada')
-                params = {}
-                for key, value in request.query_params.multi_items():
-                    params.setdefault(key, []).append(value)
                 limit, after = crm_repository.page_parameters(params)
                 return crm_repository.page(conn, user, kind, limit, after)
         except accounts.AccessError as exc:
             return error(exc.status, str(exc))
         except ValueError:
             return error(400, 'Consulta inválida')
-        except (sqlite3.Error, OSError):
+        except (sqlite3.Error, OSError, DatabaseUnavailable):
             # Never expose DB paths, queries, or private row contents.
             return error(503, 'Datos temporalmente no disponibles')
 

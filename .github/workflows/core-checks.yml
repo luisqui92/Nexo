@@ -50,7 +50,7 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements-postgres-migration.txt
+      - run: python -m pip install -r requirements-postgres-migration.txt -r requirements-api.txt
       - name: Verify migration against disposable PostgreSQL
         env:
           NEXO_TEST_POSTGRES_DSN: postgresql://nexo_test:ci-only-test-password@127.0.0.1:5432/nexo_test

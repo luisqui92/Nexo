@@ -74,4 +74,10 @@ No subir snapshots, archivos privados ni credenciales a GitHub.
 - Dependencias independientes en requirements-api.txt y tres pruebas ASGI con una base SQLite ficticia; nuevo job CI fastapi-read.
 - Laboratorio: instalar requirements-api.txt, definir NEXO_LAB_DB con una base de pruebas consistente, ejecutar python -m nexo_api. No exponer el puerto ni utilizar información de clientes reales. No sirve la interfaz ni acepta escrituras todavía.
 - Próximo: repositorios de escritura y autenticación PostgreSQL, con RLS y paridad antes del cambio de infraestructura.
-- CI #6 pendiente de validar.
+- GitHub Actions #6: éxito en regresión, PostgreSQL y FastAPI.
+
+## Fase 3B — FastAPI + PostgreSQL de laboratorio
+- Función SQL resolve_crm_session: verifica hash de sesión, expiración, usuario y empresa activos; devuelve solo identidad/rol. SECURITY DEFINER con search_path fijo, tablas calificadas y EXECUTE limitado al rol lector. El propietario debe ser de confianza; nunca conceder credenciales SQL a usuarios finales.
+- Nuevo adaptador PostgreSQL autenticado: transacción REPEATABLE READ de solo lectura, rol restringido, timeout, parámetros validados y RLS. Autenticación y datos provienen de la misma base; no mezclar sesiones SQLite con snapshots PG. Revocación visible en la siguiente transacción, no interrumpe una lectura ya iniciada.
+- NEXO_LAB_POSTGRES_DSN selecciona PostgreSQL explícitamente; NEXO_LAB_DB conserva SQLite. Servicio solo local, sin escrituras ni fallback silencioso, sin cambios de despliegue. Usar solo datos ficticios y login restringido, no superusuario. Las conexiones son por petición; pooling y pruebas de carga pendientes.
+- CI incorpora prueba ASGI+PG con dos tenants, sesiones inválidas/expiradas/revocadas, usuarios y espacios suspendidos, paginación, rechazo de escritura y acceso directo a tablas de autenticación. CI #7 pendiente de validar.

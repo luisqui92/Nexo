@@ -8,11 +8,17 @@ from .app import create_app
 
 def main():
     path = os.environ.get('NEXO_LAB_DB')
-    if not path or not Path(path).is_file():
-        raise SystemExit('Definí NEXO_LAB_DB con una base SQLite de laboratorio existente.')
+    dsn = os.environ.get('NEXO_LAB_POSTGRES_DSN')
+    if bool(path) == bool(dsn) or (path and not Path(path).is_file()):
+        raise SystemExit('Configurá exactamente una base de laboratorio: NEXO_LAB_DB o NEXO_LAB_POSTGRES_DSN.')
+    if dsn:
+        try:
+            import psycopg
+        except ImportError:
+            raise SystemExit('Instalá requirements-postgres-migration.txt.') from None
     if os.environ.get('NEXO_DEPLOYMENT') == '1':
         raise SystemExit('El servicio experimental no admite despliegue público.')
-    uvicorn.run(create_app(path, basic_password=os.environ.get('APP_PASSWORD')),
+    uvicorn.run(create_app(path, postgres_dsn=dsn, basic_password=os.environ.get('APP_PASSWORD')),
                 host='127.0.0.1', port=8081, proxy_headers=False, access_log=False)
 
 
