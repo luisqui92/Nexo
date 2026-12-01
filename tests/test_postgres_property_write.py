@@ -35,7 +35,9 @@ class PropertyWrite(unittest.IsolatedAsyncioTestCase):
                 body={'id':rid,'title':'Casa','zone':'Centro','operation':'Venta','currency':'USD','price':90000,'status':'Disponible','advisorIds':[advisor],'ownerId':None}
                 owner.execute("INSERT INTO nexo.records VALUES (%s,'properties',%s,'2026-10-01',%s)",(rid,Jsonb(body),wid))
             owner.execute("INSERT INTO nexo.publications VALUES ('pub','published','a','m','published',0,'{}','2026-10-01','2026-10-01')")
-            for migration in sorted((ROOT/'migrations/postgres').glob('000[2-7]_*.sql')):
+            for rid,wid,advisor in [('owner-a','a','u'),('owner-b','b','i')]:
+                owner.execute("INSERT INTO nexo.records VALUES (%s,'clients',%s,'2026-10-01',%s)",(rid,Jsonb({'id':rid,'role':'Propietario','advisorId':advisor}),wid))
+            for migration in sorted((ROOT/'migrations/postgres').glob('000[2-8]_*.sql')):
                 owner.execute(migration.read_text())
             owner.execute("CREATE ROLE nexo_property_test LOGIN PASSWORD 'ci-only-property-password' NOSUPERUSER NOBYPASSRLS")
             owner.execute('GRANT nexo_client_writer TO nexo_property_test')
@@ -65,6 +67,34 @@ class PropertyWrite(unittest.IsolatedAsyncioTestCase):
             with psycopg.connect(DSN) as owner:
                 self.assertEqual(owner.execute("SELECT count(*) FROM nexo.audit WHERE action='update_property_v2'").fetchone()[0],2)
                 self.assertEqual(owner.execute("SELECT body->>'price',revision FROM nexo.records WHERE id='published'").fetchone(),('90000',1))
+            async with app.router.lifespan_context(app),AsyncClient(transport=ASGITransport(app=app),base_url='http://localhost') as client:
+                endpoint='/api/v2/crm/properties'
+                data={'title':'Nueva casa','zone':'Centro','operation':'Venta','currency':'USD','type':'Casa','status':'Disponible','price':100000}
+                async def create(uid,payload,key='qa-property-key-0001'):
+                    return await client.post(endpoint,headers={**auth(uid),'Idempotency-Key':key},json=payload)
+                self.assertEqual((await create('u',data)).status_code,403)
+                self.assertEqual((await create('m',{**data,'ownerId':'owner-b'})).status_code,400)
+                self.assertEqual((await create('m',{**data,'advisorIds':['i']})).status_code,400)
+                self.assertEqual((await create('m',{**data,'price':-1})).status_code,400)
+                self.assertEqual((await create('m',{**data,'workspaceId':'b'})).status_code,400)
+                self.assertEqual((await create('i',{**data,'advisorIds':['u']})).status_code,403)
+                payload={**data,'ownerId':'owner-a','advisorIds':['u','v']}
+                results=await asyncio.gather(create('m',payload),create('m',payload))
+                self.assertEqual(sorted(r.status_code for r in results),[200,201],[r.text for r in results])
+                self.assertEqual(results[0].json(),results[1].json())
+                item=results[0].json()['item']
+                self.assertEqual(item['ownerId'],'owner-a')
+                self.assertEqual(item['advisorIds'],['u','v'])
+                self.assertEqual((await create('m',{**payload,'price':1})).status_code,409)
+                self.assertEqual((await client.get(root+item['id'],headers=auth('v'))).status_code,200)
+                self.assertEqual((await client.get(root+item['id'],headers=auth('i'))).status_code,404)
+                independent=await create('i',{**data,'ownerId':'owner-b'})
+                self.assertEqual(independent.status_code,201,independent.text)
+                self.assertEqual(independent.json()['item']['advisorIds'],['i'])
+            with psycopg.connect(DSN) as owner:
+                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.audit WHERE action='create_property_v2'").fetchone()[0],2)
+                self.assertEqual(owner.execute('SELECT count(*) FROM nexo.property_creation_requests').fetchone()[0],2)
+                self.assertEqual(owner.execute('SELECT count(*) FROM nexo.publications').fetchone()[0],1)
             with psycopg.connect(dsn) as conn:
                 with self.assertRaises(psycopg.Error) as error:
                     conn.execute("SELECT * FROM nexo.edit_property(%s,'p',2,%s)",(accounts.token_hash('token-m'),Jsonb({'advisorIds':['v']})))
