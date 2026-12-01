@@ -129,6 +129,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         from .property_relationships import update_relationships
         from .visit_write import visit_request
         from .visit_confirmation import confirm_visit
+        from .operation_write import operation_request
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -334,5 +335,39 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 return error(400,'Datos inválidos')
             except DatabaseUnavailable:
                 return error(503,'Datos temporalmente no disponibles')
+
+        def execute_operation(request,rid=None,key=None,payload=None):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            pool=app.state.pg_pool
+            if pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            try:
+                result,created=operation_request(pool,request.headers,rid=rid,key=key,payload=payload)
+                return JSONResponse(result,status_code=201 if created else 200)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except ValueError:
+                return error(400,'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
+
+        @app.get('/api/v2/crm/operations/{rid}')
+        def read_operation(rid: str,request: Request):
+            return execute_operation(request,rid)
+
+        @app.post('/api/v2/crm/operations')
+        async def add_operation(request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            return await run_in_threadpool(execute_operation,request,None,request.headers.get('Idempotency-Key'),body)
+
+        @app.patch('/api/v2/crm/operations/{rid}')
+        async def update_operation(rid: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            return await run_in_threadpool(execute_operation,request,rid,None,body)
 
     return app
