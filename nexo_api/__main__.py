@@ -14,6 +14,7 @@ def main():
     if dsn:
         try:
             import psycopg
+            import psycopg_pool
         except ImportError:
             raise SystemExit('Instalá requirements-postgres-migration.txt.') from None
     if os.environ.get('NEXO_DEPLOYMENT') == '1':
