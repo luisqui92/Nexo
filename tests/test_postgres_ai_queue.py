@@ -122,13 +122,38 @@ class AIQueue(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(take())
                 state=(await http.get(root+'/'+rid2+'/analysis-jobs/'+job['id'],headers=auth('u'))).json()
                 self.assertEqual(state['status'],'failed')
+                # End-to-end local runner: two independent worker connections
+                # consume two jobs and persist results without modifying CRM.
+                from nexo_api.worker_runner import run_worker,local_processor
+                from threading import Event
+                from psycopg.pq import TransactionStatus
+                ids=[]
+                for index in (3,4):
+                    fresh=await visit(f'qa-ai-visit-key-000{index}')
+                    fresh_url=root+'/'+fresh+'/analysis-jobs'
+                    enqueued=await http.post(fresh_url,headers=auth('u'),json={'revision':1})
+                    self.assertEqual(enqueued.status_code,202,enqueued.text)
+                    ids.append((fresh_url,enqueued.json()['id']))
+                def execute():
+                    with psycopg.connect(worker_dsn,autocommit=True) as conn:
+                        def process(text):
+                            self.assertEqual(conn.info.transaction_status,TransactionStatus.IDLE)
+                            return local_processor(text)
+                        from contextlib import nullcontext
+                        return run_worker(lambda:nullcontext(conn),Event(),database_errors=(psycopg.Error,),processor=process,once=True)
+                codes=await asyncio.gather(asyncio.to_thread(execute),asyncio.to_thread(execute))
+                self.assertEqual(codes,[0,0])
+                for fresh_url,jid in ids:
+                    state=(await http.get(fresh_url+'/'+jid,headers=auth('u'))).json()
+                    self.assertEqual((state['status'],state['attempts']),('succeeded',1))
+                    self.assertTrue(state['result']['summary'].startswith('Prueba local (sin análisis IA): '))
             for restricted,sql in [(dsn,'SELECT * FROM nexo.claim_analysis()'),(worker_dsn,'SELECT * FROM nexo.records'),(worker_dsn,'SELECT * FROM nexo.ai_jobs')]:
                 with psycopg.connect(restricted) as conn:
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                         with conn.transaction():
                             conn.execute(sql)
             with psycopg.connect(DSN) as owner:
-                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.ai_jobs").fetchone()[0],3)
+                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.ai_jobs").fetchone()[0],5)
                 self.assertIsNone(owner.execute("SELECT body->>'sheet' FROM nexo.records WHERE id=%s",(rid,)).fetchone()[0])
         finally:
             with psycopg.connect(DSN) as owner:
