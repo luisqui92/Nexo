@@ -41,4 +41,21 @@ python -m unittest discover -s tests -v
 - Respuesta: items, limit, nextCursor (null al terminar). Orden por ID estable, no por fecha. Sin snapshot entre páginas; cambios concurrentes pueden alterar los resultados. No devuelve conteos globales.
 - Filtro de workspace y asesor en SQL antes de LIMIT; segunda comprobación con la política de acceso existente. Índice aditivo workspace/kind/id. No acepta workspace del cliente.
 - Las rutas anteriores y /api/state conservan sus contratos; la UI aún no consume la API nueva. El esquema sigue en SQLite y el bloqueo global no se ha eliminado por completo. La nueva capa permite portar las consultas a PostgreSQL posteriormente.
-- Actualizadas acciones CI a checkout v5, setup-node v5 y setup-python v6 (node24); se conserva Node 22 para tests. Pendiente validar esta ejecución.
+- Actualizadas acciones CI a checkout v5, setup-node v5 y setup-python v6 (node24); se conserva Node 22 para tests. GitHub Actions #3: éxito.
+
+## Fase 2A — PostgreSQL: importación aislada
+- Esquema de transición para las 12 tablas SQLite, conservando IDs, hashes, sesiones, JSON, avatares binarios y fechas originales. JSONB para registros y publicaciones, claves foráneas e índices por tenant. Las restricciones nuevas rechazan datos incoherentes en lugar de corregirlos silenciosamente.
+- scripts/migrate_postgres.py abre una copia SQLite en modo solo lectura, comprueba esquema e integridad, importa por lotes en una transacción y compara cantidad y hash canónico del contenido de cada tabla. Rechaza un esquema nexo existente; cualquier error revierte la creación completa.
+- No copia archivos físicos de uploads ni configuraciones de API. Los metadatos sí se conservan; estos archivos necesitan una fase aparte, copia consistente y verificación de hashes antes de cualquier corte.
+- PostgreSQL 16 de CI es desechable; no se conecta a producción. El usuario actual sigue usando SQLite. No se habilita acceso del backend al esquema nuevo hasta portar consultas/escrituras, introducir roles de servicio y RLS, y verificar paridad y restauración.
+- Dependencia psycopg separada: la instalación Python local y Android no cambian.
+- Validación de esta fase pendiente.
+
+### Uso en laboratorio (no producción)
+1. Crear una copia consistente de SQLite y de sus adjuntos mediante el respaldo existente. Si el esquema es antiguo, actualizar SOLO la copia con Nexo actual.
+2. Crear una base PostgreSQL aislada y vacía, con acceso privado y usuario de migración. Definir NEXO_MIGRATION_DSN de forma segura en el entorno.
+3. Instalar `python -m pip install -r requirements-postgres-migration.txt`.
+4. Ejecutar `python scripts/migrate_postgres.py /ruta/copia/nexo.sqlite3 --confirm-new-target`.
+5. Revisar conteos de las tablas. No desplegar: queda pendiente migrar medios, configuración, verificar permisos de runtime/RLS y ejecutar pruebas de paridad funcional.
+
+No subir snapshots, archivos privados ni credenciales a GitHub.
