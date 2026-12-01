@@ -34,4 +34,11 @@ python -m unittest discover -s tests -v
 ## Registro de validación — primer commit
 - GitHub Actions #1: las 58 pruebas Python pasaron, incluidas las dos nuevas de concurrencia y revocación de sesión.
 - El flujo JavaScript falló por ENOENT de dist/server/index.js: faltaba generar el adaptador legado con node scripts/build.mjs.
-- Se añadió esa construcción antes de las pruebas JavaScript y se separaron las etapas para localizar fallos. No se omiten pruebas. Resultado de la nueva ejecución pendiente de verificación.
+- Se añadió esa construcción antes de las pruebas JavaScript y se separaron las etapas para localizar fallos. No se omiten pruebas. GitHub Actions #2: éxito, 58 pruebas Python y todas las pruebas JavaScript.
+
+## Fase 1B — API paginada y repositorio CRM
+- Nuevo GET /api/v2/crm/{clients|properties|visits|operations|events}?limit=25&after=ID.
+- Respuesta: items, limit, nextCursor (null al terminar). Orden por ID estable, no por fecha. Sin snapshot entre páginas; cambios concurrentes pueden alterar los resultados. No devuelve conteos globales.
+- Filtro de workspace y asesor en SQL antes de LIMIT; segunda comprobación con la política de acceso existente. Índice aditivo workspace/kind/id. No acepta workspace del cliente.
+- Las rutas anteriores y /api/state conservan sus contratos; la UI aún no consume la API nueva. El esquema sigue en SQLite y el bloqueo global no se ha eliminado por completo. La nueva capa permite portar las consultas a PostgreSQL posteriormente.
+- Actualizadas acciones CI a checkout v5, setup-node v5 y setup-python v6 (node24); se conserva Node 22 para tests. Pendiente validar esta ejecución.

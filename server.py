@@ -25,6 +25,7 @@ import accounts
 import ai_services
 import deployment
 import marketplace
+import crm_repository
 from concurrent.futures import ThreadPoolExecutor
 
 # Helpers importing `server` must share the running app's lock and database.
@@ -78,6 +79,7 @@ with db() as conn:
     if 'workspace_id' not in {r[1] for r in conn.execute('PRAGMA table_info(records)')}:
         conn.execute("ALTER TABLE records ADD COLUMN workspace_id TEXT NOT NULL DEFAULT 'legacy'")
     conn.execute('CREATE INDEX IF NOT EXISTS records_workspace ON records(workspace_id,kind,updated)')
+    conn.execute('CREATE INDEX IF NOT EXISTS records_workspace_kind_id ON records(workspace_id,kind,id)')
     marketplace.initialize(conn)
 
 def now(): return datetime.now().isoformat(timespec='seconds')
@@ -448,6 +450,11 @@ class Handler(BaseHTTPRequestHandler):
                     if kind=='clients': assign_client(conn,obj,body.get('advisorId'))
                     else: assign_property(conn,obj,body.get('advisorIds'))
                     return self.reply(200,obj)
+                page_match = re.fullmatch(r'/api/v2/crm/(clients|properties|visits|operations|events)', path)
+                if page_match and method == 'GET':
+                    # Preserve repeated/blank parameters for strict validation.
+                    limit, after = crm_repository.page_parameters(urllib.parse.parse_qs(parsed.query, keep_blank_values=True))
+                    return self.reply(200, crm_repository.page(conn, self.current_user, page_match[1], limit, after))
                 if path == '/api/state' and method == 'GET':
                     state = {kind:self.list_records(conn,kind) for kind in KINDS}
                     visible={obj['id'] for rows in state.values() for obj in rows}
