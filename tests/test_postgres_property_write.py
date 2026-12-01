@@ -37,7 +37,8 @@ class PropertyWrite(unittest.IsolatedAsyncioTestCase):
             owner.execute("INSERT INTO nexo.publications VALUES ('pub','published','a','m','published',0,'{}','2026-10-01','2026-10-01')")
             for rid,wid,advisor in [('owner-a','a','u'),('owner-b','b','i')]:
                 owner.execute("INSERT INTO nexo.records VALUES (%s,'clients',%s,'2026-10-01',%s)",(rid,Jsonb({'id':rid,'role':'Propietario','advisorId':advisor}),wid))
-            for migration in sorted((ROOT/'migrations/postgres').glob('000[2-8]_*.sql')):
+            owner.execute("INSERT INTO nexo.records VALUES ('visit-p','visits',%s,'2026-10-01','a')",(Jsonb({'id':'visit-p','propertyId':'p','advisorId':'u','recordedById':'u'}),))
+            for migration in sorted((ROOT/'migrations/postgres').glob('000[2-9]_*.sql')):
                 owner.execute(migration.read_text())
             owner.execute("CREATE ROLE nexo_property_test LOGIN PASSWORD 'ci-only-property-password' NOSUPERUSER NOBYPASSRLS")
             owner.execute('GRANT nexo_client_writer TO nexo_property_test')
@@ -95,9 +96,45 @@ class PropertyWrite(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(owner.execute("SELECT count(*) FROM nexo.audit WHERE action='create_property_v2'").fetchone()[0],2)
                 self.assertEqual(owner.execute('SELECT count(*) FROM nexo.property_creation_requests').fetchone()[0],2)
                 self.assertEqual(owner.execute('SELECT count(*) FROM nexo.publications').fetchone()[0],1)
+            async with app.router.lifespan_context(app),AsyncClient(transport=ASGITransport(app=app),base_url='http://localhost') as client:
+                async def change(rid,uid,rev,**data):
+                    return await client.post(root+rid+'/relationships',headers=auth(uid),json={'revision':rev,**data})
+                self.assertEqual((await change('p','u',2,advisorIds=['u','v'])).status_code,403)
+                self.assertEqual((await change('p','m',2,advisorIds=['i'])).status_code,400)
+                self.assertEqual((await change('p','m',2,ownerId='owner-b')).status_code,400)
+                self.assertEqual((await change('p','m',2,advisorIds=['v'],ownerId='owner-a')).status_code,409)
+                self.assertEqual((await change('published','m',1,ownerId='owner-a')).status_code,409)
+                self.assertEqual((await change('other','m',2,advisorIds=[])).status_code,404)
+                unchanged=await client.get(root+'p',headers=auth('m'))
+                self.assertIsNone(unchanged.json()['item']['ownerId'])
+                self.assertEqual(unchanged.json()['revision'],2)
+                moved=await change('p','m',2,advisorIds=['v','u','u'],ownerId='owner-a')
+                self.assertEqual(moved.status_code,200,moved.text)
+                self.assertEqual(moved.json()['revision'],3)
+                self.assertEqual(moved.json()['item']['advisorIds'],['u','v'])
+                self.assertEqual(moved.json()['item']['ownerId'],'owner-a')
+                self.assertEqual((await client.get(root+'p',headers=auth('v'))).status_code,200)
+                self.assertEqual((await change('p','m',2,ownerId=None)).status_code,409)
+                same=await change('p','m',3,advisorIds=['u','v'],ownerId='owner-a')
+                self.assertEqual(same.json()['revision'],3)
+                self.assertEqual((await change('other','i',2,advisorIds=['i'])).status_code,403)
+                independent=await change('other','i',2,ownerId='owner-b')
+                self.assertEqual(independent.status_code,200,independent.text)
+                self.assertEqual(independent.json()['item']['ownerId'],'owner-b')
+                cleared=await change('other','i',3,ownerId=None)
+                self.assertEqual(cleared.status_code,200,cleared.text)
+                self.assertIsNone(cleared.json()['item']['ownerId'])
+            with psycopg.connect(DSN) as owner:
+                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.audit WHERE action='link_property_owner_v2'").fetchone()[0],3)
+                self.assertEqual(owner.execute("SELECT body->>'advisorId',revision FROM nexo.records WHERE id='visit-p'").fetchone(),('u',1))
             with psycopg.connect(dsn) as conn:
                 with self.assertRaises(psycopg.Error) as error:
-                    conn.execute("SELECT * FROM nexo.edit_property(%s,'p',2,%s)",(accounts.token_hash('token-m'),Jsonb({'advisorIds':['v']})))
+                    with conn.transaction():
+                        conn.execute("SELECT * FROM nexo.update_property_relationships(%s,'p',3,%s)",(accounts.token_hash('token-u'),Jsonb({'advisorIds':['v']})))
+                self.assertEqual(error.exception.sqlstate,'NX403')
+            with psycopg.connect(dsn) as conn:
+                with self.assertRaises(psycopg.Error) as error:
+                    conn.execute("SELECT * FROM nexo.edit_property(%s,'p',3,%s)",(accounts.token_hash('token-m'),Jsonb({'advisorIds':['v']})))
                 self.assertEqual(error.exception.sqlstate,'NX400')
         finally:
             with psycopg.connect(DSN) as owner:

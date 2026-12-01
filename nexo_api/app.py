@@ -126,6 +126,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         from .client_assignment import transfer_client
         from .property_write import property_record
         from .property_create import create_property
+        from .property_relationships import update_relationships
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -253,6 +254,25 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             try:
                 result,created=await run_in_threadpool(create_property,pool,request.headers,request.headers.get('Idempotency-Key'),body)
                 return JSONResponse(result,status_code=201 if created else 200)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except ValueError:
+                return error(400,'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
+
+        @app.post('/api/v2/crm/properties/{rid}/relationships')
+        async def property_relationships(rid: str,request: Request):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            pool=app.state.pg_pool
+            if pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            try:
+                return await run_in_threadpool(update_relationships,pool,request.headers,rid,body)
             except accounts.AccessError as exc:
                 return error(exc.status,str(exc))
             except ValueError:
