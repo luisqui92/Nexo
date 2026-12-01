@@ -54,4 +54,4 @@ jobs:
       - name: Verify migration against disposable PostgreSQL
         env:
           NEXO_TEST_POSTGRES_DSN: postgresql://nexo_test:ci-only-test-password@127.0.0.1:5432/nexo_test
-        run: python -m unittest discover -s tests -p 'test_postgres_migration.py' -v
+        run: python -m unittest discover -s tests -p 'test_postgres*.py' -v

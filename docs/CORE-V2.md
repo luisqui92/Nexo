@@ -49,7 +49,7 @@ python -m unittest discover -s tests -v
 - No copia archivos físicos de uploads ni configuraciones de API. Los metadatos sí se conservan; estos archivos necesitan una fase aparte, copia consistente y verificación de hashes antes de cualquier corte.
 - PostgreSQL 16 de CI es desechable; no se conecta a producción. El usuario actual sigue usando SQLite. No se habilita acceso del backend al esquema nuevo hasta portar consultas/escrituras, introducir roles de servicio y RLS, y verificar paridad y restauración.
 - Dependencia psycopg separada: la instalación Python local y Android no cambian.
-- Validación de esta fase pendiente.
+- GitHub Actions #4: éxito (regresión y migración PostgreSQL).
 
 ### Uso en laboratorio (no producción)
 1. Crear una copia consistente de SQLite y de sus adjuntos mediante el respaldo existente. Si el esquema es antiguo, actualizar SOLO la copia con Nexo actual.
@@ -59,3 +59,10 @@ python -m unittest discover -s tests -v
 5. Revisar conteos de las tablas. No desplegar: queda pendiente migrar medios, configuración, verificar permisos de runtime/RLS y ejecutar pruebas de paridad funcional.
 
 No subir snapshots, archivos privados ni credenciales a GitHub.
+
+## Fase 2B — RLS y adaptador de lectura experimental
+- Migración 0002_crm_read_rls.sql: rol sin login, sin bypass RLS y solo SELECT de registros CRM. RLS forzado, filtro tenant y asignación por asesor; sin contexto válido no hay registros. Sin políticas de escritura.
+- crm_postgres.py replica el contrato de paginación SQLite con transacciones y contexto local; no se conecta a HTTP todavía. Pruebas con login sin privilegios, comparación SQLite/PostgreSQL, reutilización de conexión, consultas sin filtro y rechazo de escritura/lectura de usuarios.
+- El contexto RLS se establece desde identidad autenticada por el backend; las variables de sesión no autentican por sí mismas. Nunca entregar credenciales SQL a clientes. El login dedicado no debe ser dueño del esquema ni miembro de roles privilegiados. La autorización de sesión, escrituras, ficheros, marketplace y otros módulos sigue pendiente de portar.
+- La migración requiere un administrador de base de datos con permiso de crear roles y un esquema nuevo previamente importado. Ejecutarla en una sola transacción en laboratorio. No modifica el servidor SQLite.
+- Pendiente validar CI #5 antes de avanzar.
