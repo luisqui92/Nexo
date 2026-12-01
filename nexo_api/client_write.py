@@ -21,6 +21,23 @@ def validate_patch(body):
     return result
 
 
+def writer_context(conn, headers):
+    token = accounts.token_from(headers)
+    if not token or len(token) > 256:
+        raise accounts.AccessError('Iniciá sesión para abrir tu panel.',401)
+    conn.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+    conn.execute("SET LOCAL statement_timeout = '5s'")
+    conn.execute('SET LOCAL ROLE nexo_client_writer')
+    identity = conn.execute(
+        'SELECT user_id,workspace_id,user_role FROM nexo.resolve_crm_session(%s)',
+        (accounts.token_hash(token),)).fetchone()
+    if identity is None:
+        raise accounts.AccessError('Iniciá sesión para abrir tu panel.',401)
+    uid, wid, role = identity
+    conn.execute("SELECT set_config('nexo.user_id',%s,true),set_config('nexo.workspace_id',%s,true),set_config('nexo.user_role',%s,true)",identity)
+    return uid, wid, role
+
+
 def client_record(pool, headers, rid, patch=None, revision=None):
     import psycopg
     from psycopg.types.json import Jsonb
@@ -36,15 +53,7 @@ def client_record(pool, headers, rid, patch=None, revision=None):
             raise ValueError('Versión inválida')
     try:
         with pool.connection() as conn, conn.transaction():
-            conn.execute("SET LOCAL statement_timeout = '5s'")
-            conn.execute('SET LOCAL ROLE nexo_client_writer')
-            identity = conn.execute(
-                'SELECT user_id,workspace_id,user_role FROM nexo.resolve_crm_session(%s)',
-                (accounts.token_hash(token),)).fetchone()
-            if identity is None:
-                raise accounts.AccessError('Iniciá sesión para abrir tu panel.',401)
-            uid, wid, role = identity
-            conn.execute("SELECT set_config('nexo.user_id',%s,true),set_config('nexo.workspace_id',%s,true),set_config('nexo.user_role',%s,true)",identity)
+            uid, wid, role = writer_context(conn, headers)
             row = conn.execute("SELECT body,revision FROM nexo.records WHERE id=%s AND workspace_id=%s AND kind='clients'",(rid,wid)).fetchone()
             if row is None:
                 raise accounts.AccessError('Registro no encontrado',404)

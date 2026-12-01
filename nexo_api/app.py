@@ -122,6 +122,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
 
     if enable_client_writes:
         from .client_write import client_record
+        from .client_create import create_client
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -142,8 +143,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         def read_client(rid: str, request: Request):
             return execute_client(request, rid)
 
-        @app.patch('/api/v2/crm/clients/{rid}')
-        async def update_client(rid: str, request: Request):
+        async def mutation_body(request):
             origin = request.headers.get('Origin')
             if origin and origin != f'{request.url.scheme}://{request.url.netloc}':
                 return error(403, 'Origen no autorizado')
@@ -156,10 +156,40 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 raw.extend(chunk)
             try:
                 body = json.loads(raw)
-                if not isinstance(body,dict) or set(body) != {'revision','patch'} or not isinstance(body['patch'],dict):
+                if not isinstance(body,dict):
                     raise ValueError()
+                return body
             except (ValueError, UnicodeError):
                 return error(400, 'Datos inválidos')
+
+        @app.patch('/api/v2/crm/clients/{rid}')
+        async def update_client(rid: str, request: Request):
+            body = await mutation_body(request)
+            if isinstance(body, JSONResponse):
+                return body
+            if set(body) != {'revision','patch'} or not isinstance(body['patch'],dict):
+                return error(400, 'Datos inválidos')
             return await run_in_threadpool(execute_client,request,rid,body['patch'],body['revision'])
+
+        @app.post('/api/v2/crm/clients')
+        async def add_client(request: Request):
+            if not basic_allowed(request):
+                return error(401, 'Acceso no autorizado', {'WWW-Authenticate': 'Basic realm="Nexo"'})
+            body = await mutation_body(request)
+            if isinstance(body, JSONResponse):
+                return body
+            pool = app.state.pg_pool
+            if pool is None:
+                return error(503, 'Datos temporalmente no disponibles')
+            try:
+                result, created = await run_in_threadpool(
+                    create_client,pool,request.headers,request.headers.get('Idempotency-Key'),body)
+                return JSONResponse(result,status_code=201 if created else 200)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except ValueError:
+                return error(400,'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
 
     return app

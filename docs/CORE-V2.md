@@ -94,4 +94,11 @@ No subir snapshots, archivos privados ni credenciales a GitHub.
 - GET/PATCH /api/v2/crm/clients/{id} en FastAPI de laboratorio, habilitado explícitamente con NEXO_LAB_CLIENT_WRITES=1 y login con rol nexo_client_writer. GET devuelve item y revision; PATCH recibe {"revision":1,"patch":{"name":"Nuevo nombre"}}. Solo name, phone, email y notes. HTTP 409 si la revisión cambió. No modifica asignaciones ni historiales. Sin creación/borrado todavía.
 - Autenticación desde PostgreSQL, filtro tenant/asesor y comprobación de origen de navegador, cuerpo JSON limitado a 16 KiB. Revocaciones posteriores a la autenticación de una operación en curso no la cancelan.
 - Aplicar 0004 solo después de 0001–0003 en laboratorio. No desplegar ni editar copias reales en paralelo con SQLite. El migrador base sigue verificando las 12 tablas originales antes de aplicar 0004.
-- CI añade prueba de dos PATCH concurrentes, una sola escritura y auditoría, permisos entre tenants/asesores, campos protegidos y rechazo de origen ajeno. CI #9 pendiente.
+- CI añade prueba de dos PATCH concurrentes, una sola escritura y auditoría, permisos entre tenants/asesores, campos protegidos y rechazo de origen ajeno. GitHub Actions #9: éxito.
+
+## Fase 4B — Alta idempotente de clientes
+- 0005_client_create.sql añade RLS INSERT para clientes, registro de idempotencia por empresa/actor/clave y auditoría automática de altas. La clave no se comparte entre usuarios. Sin permisos de DELETE ni UPDATE sobre el registro de solicitudes.
+- POST /api/v2/crm/clients (modo laboratorio de escritura): requiere Idempotency-Key de 16–128 caracteres y JSON con name, role, currency; phone/email/notes opcionales. 201 alta, 200 repetición idéntica (devuelve estado actual si sigue autorizado), 409 misma clave con otros datos. Los asesores quedan autoasignados; administradores crean sin asignación. No se permite asignar desde el payload.
+- Bloqueo consultivo transaccional por tenant/actor/clave y restricción única para reintentos concurrentes, aislamiento READ COMMITTED explícito. Alta, auditoría e idempotencia se confirman o revierten juntas. No deduplica personas que se crean con claves distintas; búsqueda de duplicados y política de retención de claves pendientes.
+- Se mantienen edición optimista, límites de cuerpo, origen y autenticación. Pruebas concurrentes de reintento, aislamiento y auditoría en PostgreSQL. No habilita despliegue público ni integra UI.
+- Aplicar 0005 después de 0004 en laboratorio. No ejecutar sobre la base de producción. CI #10 pendiente.
