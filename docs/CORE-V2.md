@@ -65,4 +65,13 @@ No subir snapshots, archivos privados ni credenciales a GitHub.
 - crm_postgres.py replica el contrato de paginación SQLite con transacciones y contexto local; no se conecta a HTTP todavía. Pruebas con login sin privilegios, comparación SQLite/PostgreSQL, reutilización de conexión, consultas sin filtro y rechazo de escritura/lectura de usuarios.
 - El contexto RLS se establece desde identidad autenticada por el backend; las variables de sesión no autentican por sí mismas. Nunca entregar credenciales SQL a clientes. El login dedicado no debe ser dueño del esquema ni miembro de roles privilegiados. La autorización de sesión, escrituras, ficheros, marketplace y otros módulos sigue pendiente de portar.
 - La migración requiere un administrador de base de datos con permiso de crear roles y un esquema nuevo previamente importado. Ejecutarla en una sola transacción en laboratorio. No modifica el servidor SQLite.
-- Pendiente validar CI #5 antes de avanzar.
+- GitHub Actions #5: éxito (regresión, migración y aislamiento RLS).
+
+## Fase 3A — FastAPI paralelo de solo lectura
+- Paquete nexo_api: aplicación ASGI, capa de persistencia SQLite en modo solo lectura, sesión existente validada y consulta paginada dentro de una misma transacción. Sin bloqueo global del servidor anterior.
+- GET /healthz y GET /api/v2/crm/{kind}; respuestas privadas no cacheables. Se rechazan consultas sin sesión, tenant enviado por el cliente, parámetros repetidos, hosts no locales y métodos de escritura.
+- Servicio experimental local, puerto 8081. No modifica Docker/Caddy ni la API antigua. No usa PostgreSQL todavía: un snapshot migrado no es una fuente de autorización sincronizada. Se conectará PostgreSQL cuando estén listas la autenticación y la persistencia completas.
+- Dependencias independientes en requirements-api.txt y tres pruebas ASGI con una base SQLite ficticia; nuevo job CI fastapi-read.
+- Laboratorio: instalar requirements-api.txt, definir NEXO_LAB_DB con una base de pruebas consistente, ejecutar python -m nexo_api. No exponer el puerto ni utilizar información de clientes reales. No sirve la interfaz ni acepta escrituras todavía.
+- Próximo: repositorios de escritura y autenticación PostgreSQL, con RLS y paridad antes del cambio de infraestructura.
+- CI #6 pendiente de validar.

@@ -55,3 +55,15 @@ jobs:
         env:
           NEXO_TEST_POSTGRES_DSN: postgresql://nexo_test:ci-only-test-password@127.0.0.1:5432/nexo_test
         run: python -m unittest discover -s tests -p 'test_postgres*.py' -v
+
+  fastapi-read:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-api.txt
+      - name: Verify FastAPI read contract and security
+        run: python -m unittest discover -s tests -p 'test_fastapi_read.py' -v
