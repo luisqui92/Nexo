@@ -130,6 +130,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         from .visit_write import visit_request
         from .visit_confirmation import confirm_visit
         from .operation_write import operation_request
+        from .event_write import event_request
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -369,5 +370,39 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             if isinstance(body,JSONResponse):
                 return body
             return await run_in_threadpool(execute_operation,request,rid,None,body)
+
+        def execute_event(request,rid=None,key=None,payload=None):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            pool=app.state.pg_pool
+            if pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            try:
+                result,created=event_request(pool,request.headers,rid=rid,key=key,payload=payload)
+                return JSONResponse(result,status_code=201 if created else 200)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except ValueError:
+                return error(400,'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
+
+        @app.get('/api/v2/crm/events/{rid}')
+        def read_event(rid: str,request: Request):
+            return execute_event(request,rid)
+
+        @app.post('/api/v2/crm/events')
+        async def add_event(request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            return await run_in_threadpool(execute_event,request,None,request.headers.get('Idempotency-Key'),body)
+
+        @app.patch('/api/v2/crm/events/{rid}')
+        async def update_event(rid: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            return await run_in_threadpool(execute_event,request,rid,None,body)
 
     return app
