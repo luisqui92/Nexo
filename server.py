@@ -289,6 +289,59 @@ class Handler(BaseHTTPRequestHandler):
                 f=conn.execute('SELECT record_id FROM files WHERE id=?',(job.get('fileId'),)).fetchone()
                 if not f or f['record_id']!=obj['id']: raise ValueError('La transcripción debe pertenecer a esta visita')
         validate(conn,kind,obj)
+    def ai_read_route(self, path):
+        """Authorize and snapshot under the legacy lock; never hold it during AI I/O."""
+        body = self.body()
+        if not isinstance(body, dict):
+            raise ValueError('Datos inválidos')
+        with LOCK, db() as conn:
+            self.current_user = accounts.current_user(conn, self.headers)
+            if not self.current_user:
+                return self.reply(401, {'error': 'Iniciá sesión para abrir tu panel.'})
+            if path == '/api/analyse':
+                text = clean(body.get('text'))
+                if len(text) < 15 or len(text) > 150000:
+                    raise ValueError('Agregá una transcripción de entre 15 y 150000 caracteres')
+                local = body.get('local') is True
+                if not local and not self.ai_allowed(conn):
+                    return self.reply(403, {'error': 'La IA no está habilitada para tu espacio. Podés organizar el texto sin IA.'})
+            else:
+                client = self.get_record(conn, body.get('clientId'), 'clients')
+                visits = [v for v in self.list_records(conn, 'visits') if v.get('clientId') == client['id'] and v.get('status') == 'Confirmada']
+                question = clean(body.get('question'))
+                if not question or len(question) > 1000:
+                    raise ValueError('Escribí una pregunta de hasta 1000 caracteres')
+                key = openai_key() if self.ai_allowed(conn) else ''
+        if path == '/api/analyse':
+            result = {'sheet': extract_visit(text), 'method': 'automatic', 'source': 'text'} if local else analyse(text)
+        else:
+            context = json.dumps({'client':client,'visits':visits},ensure_ascii=False)
+            if key:
+                r = external_json('https://api.openai.com/v1/chat/completions',{'model':ai_services.text_model(DATA),'messages':[{'role':'system','content':'Responde en español solo con la información del historial dado. Si no está registrado, dilo. Cita fechas. No inventes compromisos ni datos legales.'},{'role':'user','content':context+'\nPregunta: '+question}],'temperature':0.1}, {'Authorization':'Bearer '+key})
+                answer = r['choices'][0]['message']['content']
+            else:
+                low = question.lower()
+                field = 'objections' if re.search('descart|objec|no le gust|rechaz|por qu',low) else 'budget' if 'presupuesto' in low else 'likes' if 'gust' in low else 'nextStep' if re.search('pendiente|pr[oó]ximo|seguimiento|acuerd',low) else 'summary'
+                fragments = []
+                for v in sorted(visits,key=lambda x:x['date'],reverse=True):
+                    content = v.get('sheet',{}).get(field)
+                    if content: fragments.append(v['date'][:10]+': '+ ('; '.join(content) if isinstance(content,list) else str(content)))
+                answer = '\n'.join(fragments[:8]) or ('Presupuesto registrado: '+str(client.get('budget'))+' '+client.get('currency','') if field=='budget' and client.get('budget') else 'No hay información sobre eso en las hojas de visita confirmadas.')
+            result = {'answer': answer}
+        # Recheck access after slow upstream I/O; a revoked session must not receive data.
+        with LOCK, db() as conn:
+            current = accounts.current_user(conn, self.headers)
+            if not current or current['id'] != self.current_user['id']:
+                return self.reply(401, {'error': 'La sesión ya no está activa.'})
+            self.current_user = current
+            if path == '/api/ask':
+                self.get_record(conn, client['id'], 'clients')
+                for visit in visits:
+                    self.get_record(conn, visit['id'], 'visits')
+            if ((path == '/api/analyse' and not local) or (path == '/api/ask' and key)) and not self.ai_allowed(conn):
+                return self.reply(403, {'error': 'La IA no está habilitada para tu espacio.'})
+        return self.reply(200, result)
+
     def route(self, method):
         self.response_headers=[]
         if self.path == '/healthz' and method == 'GET':
@@ -306,6 +359,8 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith('/api') and method != 'GET':
                 origin = self.headers.get('Origin')
                 if origin and urllib.parse.urlparse(origin).netloc != self.headers.get('Host'): return self.reply(403,{'error':'Origen no autorizado'})
+            if method == 'POST' and path in ('/api/analyse', '/api/ask'):
+                return self.ai_read_route(path)
             with LOCK, db() as conn:
                 self.current_user=accounts.current_user(conn,self.headers)
                 if marketplace.route(self,conn,method,path,query): return
@@ -431,31 +486,6 @@ class Handler(BaseHTTPRequestHandler):
                     for kind,records in demo_records().items():
                         for obj in records: obj['demo']=True; put(conn,kind,obj)
                     return self.reply(201,{'ok':True})
-                if path == '/api/analyse' and method == 'POST':
-                    body=self.body();text = clean(body.get('text'))
-                    if len(text) < 15 or len(text)>150000: raise ValueError('Agregá una transcripción de entre 15 y 150000 caracteres')
-                    if body.get('local') is not True and not self.ai_allowed(conn): return self.reply(403,{'error':'La IA no está habilitada para tu espacio. Podés organizar el texto sin IA.'})
-                    if body.get('local') is True: return self.reply(200,{'sheet':extract_visit(text),'method':'automatic','source':'text'})
-                    return self.reply(200,analyse(text))
-                if path == '/api/ask' and method == 'POST':
-                    body = self.body(); client = self.get_record(conn,body.get('clientId'),'clients')
-                    visits = [v for v in self.list_records(conn,'visits') if v.get('clientId')==client['id'] and v.get('status')=='Confirmada']
-                    question = clean(body.get('question'))
-                    if not question or len(question)>1000: raise ValueError('Escribí una pregunta de hasta 1000 caracteres')
-                    key = openai_key() if self.ai_allowed(conn) else ''
-                    context = json.dumps({'client':client,'visits':visits},ensure_ascii=False)
-                    if key:
-                        r = external_json('https://api.openai.com/v1/chat/completions',{'model':ai_services.text_model(DATA),'messages':[{'role':'system','content':'Responde en español solo con la información del historial dado. Si no está registrado, dilo. Cita fechas. No inventes compromisos ni datos legales.'},{'role':'user','content':context+'\nPregunta: '+question}],'temperature':0.1}, {'Authorization':'Bearer '+key})
-                        answer = r['choices'][0]['message']['content']
-                    else:
-                        low = question.lower()
-                        field = 'objections' if re.search('descart|objec|no le gust|rechaz|por qu',low) else 'budget' if 'presupuesto' in low else 'likes' if 'gust' in low else 'nextStep' if re.search('pendiente|pr[oó]ximo|seguimiento|acuerd',low) else 'summary'
-                        fragments = []
-                        for v in sorted(visits,key=lambda x:x['date'],reverse=True):
-                            content = v.get('sheet',{}).get(field)
-                            if content: fragments.append(v['date'][:10]+': '+ ('; '.join(content) if isinstance(content,list) else str(content)))
-                        answer = '\n'.join(fragments[:8]) or ('Presupuesto registrado: '+str(client.get('budget'))+' '+client.get('currency','') if field=='budget' and client.get('budget') else 'No hay información sobre eso en las hojas de visita confirmadas.')
-                    return self.reply(200,{'answer':answer})
                 match = re.fullmatch(r'/api/matches/([^/]+)',path)
                 if match and method == 'GET': return self.reply(200,{'matches':matching(self.get_record(conn,match[1],'clients'), self.list_records(conn,'properties'))})
                 match = re.fullmatch(r'/api/visits/([^/]+)/confirm',path)
