@@ -124,6 +124,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         from .client_write import client_record
         from .client_create import create_client
         from .client_assignment import transfer_client
+        from .property_write import property_record
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -211,5 +212,31 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 return error(400,'Datos inválidos')
             except DatabaseUnavailable:
                 return error(503,'Datos temporalmente no disponibles')
+
+        def execute_property(request,rid,payload=None):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            pool=app.state.pg_pool
+            if pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            try:
+                return property_record(pool,request.headers,rid,payload)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except ValueError:
+                return error(400,'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
+
+        @app.get('/api/v2/crm/properties/{rid}')
+        def read_property(rid: str,request: Request):
+            return execute_property(request,rid)
+
+        @app.patch('/api/v2/crm/properties/{rid}')
+        async def update_property(rid: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            return await run_in_threadpool(execute_property,request,rid,body)
 
     return app
