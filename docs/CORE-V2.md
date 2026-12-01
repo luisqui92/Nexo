@@ -30,3 +30,8 @@ Las rutas POST /api/analyse y /api/ask capturan el contexto autorizado bajo el b
 ```sh
 python -m unittest discover -s tests -v
 ```
+
+## Registro de validación — primer commit
+- GitHub Actions #1: las 58 pruebas Python pasaron, incluidas las dos nuevas de concurrencia y revocación de sesión.
+- El flujo JavaScript falló por ENOENT de dist/server/index.js: faltaba generar el adaptador legado con node scripts/build.mjs.
+- Se añadió esa construcción antes de las pruebas JavaScript y se separaron las etapas para localizar fallos. No se omiten pruebas. Resultado de la nueva ejecución pendiente de verificación.
