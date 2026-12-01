@@ -132,6 +132,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         from .operation_write import operation_request
         from .event_write import event_request
         from .analysis_queue import analysis_request
+        from .ai_usage import read_usage
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -432,5 +433,19 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         @app.get('/api/v2/crm/visits/{rid}/analysis-jobs/{job_id}')
         def read_analysis(rid: str,job_id: str,request: Request):
             return execute_analysis(request,rid,job_id)
+
+        @app.get('/api/v2/ai/usage')
+        def ai_usage(request: Request):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            pool=app.state.pg_pool
+            if pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            try:
+                return read_usage(pool,request.headers)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
 
     return app

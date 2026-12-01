@@ -147,13 +147,61 @@ class AIQueue(unittest.IsolatedAsyncioTestCase):
                     state=(await http.get(fresh_url+'/'+jid,headers=auth('u'))).json()
                     self.assertEqual((state['status'],state['attempts']),('succeeded',1))
                     self.assertTrue(state['result']['summary'].startswith('Prueba local (sin análisis IA): '))
-            for restricted,sql in [(dsn,'SELECT * FROM nexo.claim_analysis()'),(worker_dsn,'SELECT * FROM nexo.records'),(worker_dsn,'SELECT * FROM nexo.ai_jobs')]:
+                # All prior processing claims reserve usage, including expired
+                # attempts and temporary failures. Never charge duplicate enqueue.
+                usage=(await http.get('/api/v2/ai/usage',headers=auth('m'))).json()
+                self.assertEqual((usage['attempts'],usage['attemptLimit']), (9,100))
+                self.assertEqual((await http.get('/api/v2/ai/usage',headers=auth('u'))).status_code,403)
+                self.assertEqual((await http.get('/api/v2/ai/usage')).status_code,401)
+                force("INSERT INTO nexo.ai_usage_limits VALUES (%s,%s,%s)",('a',10,1000000))
+                pairs=[]
+                for index in (5,6):
+                    fresh=await visit(f'qa-ai-visit-key-000{index}')
+                    fresh_url=root+'/'+fresh+'/analysis-jobs'
+                    response=await http.post(fresh_url,headers=auth('u'),json={'revision':1})
+                    self.assertEqual(response.status_code,202,response.text)
+                    pairs.append((fresh_url,response.json()['id']))
+                claimed=await asyncio.gather(asyncio.to_thread(take),asyncio.to_thread(take))
+                active=[j for j in claimed if j is not None]
+                self.assertEqual(len(active),1)
+                self.assertTrue(complete(active[0],result={'summary':'Último intento permitido'}))
+                states=[(await http.get(u+'/'+jid,headers=auth('u'))).json() for u,jid in pairs]
+                self.assertEqual(sorted(s['status'] for s in states),['failed','succeeded'])
+                self.assertEqual(next(s for s in states if s['status']=='failed')['errorCode'],'quota_exhausted')
+                usage=(await http.get('/api/v2/ai/usage',headers=auth('m'))).json()
+                self.assertEqual((usage['attempts'],usage['attemptLimit']),(10,10))
+                # Character quota independently blocks processing.
+                force("UPDATE nexo.ai_usage_limits SET monthly_attempts=100,monthly_characters=%s WHERE workspace_id='a'",(usage['characters'],))
+                fresh=await visit('qa-ai-visit-key-0007')
+                fresh_url=root+'/'+fresh+'/analysis-jobs'
+                response=await http.post(fresh_url,headers=auth('u'),json={'revision':1})
+                self.assertEqual(response.status_code,202,response.text)
+                self.assertIsNone(take())
+                state=(await http.get(fresh_url+'/'+response.json()['id'],headers=auth('u'))).json()
+                self.assertEqual(state['errorCode'],'quota_exhausted')
+                self.assertEqual(state['attempts'],0)
+                # A separate workspace is not affected by A's exhausted quota.
+                force("INSERT INTO nexo.records(id,kind,body,updated,workspace_id) VALUES ('cb','clients',%s,'2026-12-01','b')",(Jsonb({'id':'cb','advisorId':'x'}),))
+                response=await http.post(root,headers={**auth('x'),'Idempotency-Key':'qa-ai-tenant-b-0001'},json={'clientId':'cb','propertyId':'foreign','date':'2026-12-01T10:30','transcript':'Cliente solicita un departamento.'})
+                self.assertEqual(response.status_code,201,response.text)
+                b_url=root+'/'+response.json()['item']['id']+'/analysis-jobs'
+                response=await http.post(b_url,headers=auth('x'),json={'revision':1})
+                self.assertEqual(response.status_code,202,response.text)
+                other=take()
+                self.assertIsNotNone(other)
+                self.assertTrue(complete(other,result={'summary':'Prueba B'}))
+            for restricted,sql in [(dsn,'SELECT * FROM nexo.claim_analysis()'),(worker_dsn,'SELECT * FROM nexo.records'),(worker_dsn,'SELECT * FROM nexo.ai_jobs'),(dsn,'SELECT * FROM nexo.ai_monthly_usage'),(worker_dsn,'SELECT * FROM nexo.ai_attempts')]:
                 with psycopg.connect(restricted) as conn:
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                         with conn.transaction():
                             conn.execute(sql)
             with psycopg.connect(DSN) as owner:
-                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.ai_jobs").fetchone()[0],5)
+                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.ai_jobs").fetchone()[0],9)
+                self.assertEqual(owner.execute("SELECT attempts FROM nexo.ai_monthly_usage WHERE workspace_id='a'").fetchone()[0],10)
+                self.assertEqual(owner.execute("SELECT attempts FROM nexo.ai_monthly_usage WHERE workspace_id='b'").fetchone()[0],1)
+                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.ai_attempts").fetchone()[0],11)
+                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.ai_attempts WHERE outcome='expired'").fetchone()[0],1)
+                self.assertEqual(owner.execute("SELECT count(*) FROM nexo.ai_attempts WHERE outcome='claimed'").fetchone()[0],0)
                 self.assertIsNone(owner.execute("SELECT body->>'sheet' FROM nexo.records WHERE id=%s",(rid,)).fetchone()[0])
         finally:
             with psycopg.connect(DSN) as owner:
