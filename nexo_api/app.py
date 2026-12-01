@@ -131,6 +131,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         from .visit_confirmation import confirm_visit
         from .operation_write import operation_request
         from .event_write import event_request
+        from .analysis_queue import analysis_request
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -404,5 +405,32 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             if isinstance(body,JSONResponse):
                 return body
             return await run_in_threadpool(execute_event,request,rid,None,body)
+
+        def execute_analysis(request,rid,job_id=None,payload=None):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            pool=app.state.pg_pool
+            if pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            try:
+                result,status=analysis_request(pool,request.headers,rid,job_id=job_id,payload=payload)
+                return JSONResponse(result,status_code=status)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except ValueError:
+                return error(400,'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
+
+        @app.post('/api/v2/crm/visits/{rid}/analysis-jobs')
+        async def enqueue_analysis(rid: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            return await run_in_threadpool(execute_analysis,request,rid,None,body)
+
+        @app.get('/api/v2/crm/visits/{rid}/analysis-jobs/{job_id}')
+        def read_analysis(rid: str,job_id: str,request: Request):
+            return execute_analysis(request,rid,job_id)
 
     return app
