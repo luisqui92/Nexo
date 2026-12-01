@@ -19,7 +19,8 @@ def main():
             raise SystemExit('Instalá requirements-postgres-migration.txt.') from None
     if os.environ.get('NEXO_DEPLOYMENT') == '1':
         raise SystemExit('El servicio experimental no admite despliegue público.')
-    uvicorn.run(create_app(path, postgres_dsn=dsn, basic_password=os.environ.get('APP_PASSWORD')),
+    uvicorn.run(create_app(path, postgres_dsn=dsn, basic_password=os.environ.get('APP_PASSWORD'),
+                           enable_client_writes=os.environ.get('NEXO_LAB_CLIENT_WRITES') == '1'),
                 host='127.0.0.1', port=8081, proxy_headers=False, access_log=False)
 
 

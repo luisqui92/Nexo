@@ -87,4 +87,11 @@ No subir snapshots, archivos privados ni credenciales a GitHub.
 - Cada petición usa una transacción REPEATABLE READ de solo lectura, con rol/contexto local. Al devolver la conexión, DISCARD ALL elimina estado residual; se desactiva auto-prepare. Si la conexión no es saludable se sustituye. Saturación o fallo de DB devuelve HTTP 503 sin detalles internos. /healthz comprueba proceso; /readyz comprueba acceso básico a DB, no todos los permisos o migraciones.
 - Prueba ASGI/PG ampliada: dos empresas concurrentes con pool de una conexión, reutilización del mismo backend PID, limpieza de contexto persistente, saturación controlada, recuperación y cierre del pool. Se mantienen las pruebas anteriores.
 - No hay escrituras ni despliegue público. SQLite sigue como alternativa explícita. El siguiente objetivo es implementar escrituras transaccionales con RLS y control de concurrencia, empezando por clientes.
-- CI #8 pendiente de validar.
+- GitHub Actions #8: éxito.
+
+## Fase 4A — Edición transaccional limitada de clientes
+- 0004_client_write.sql añade revisión entera, rol escritor separado, RLS UPDATE solo para clientes, permisos de columnas y trigger que impide cambiar campos protegidos. Auditoría en la misma transacción con actor y empresa. No concede INSERT/DELETE.
+- GET/PATCH /api/v2/crm/clients/{id} en FastAPI de laboratorio, habilitado explícitamente con NEXO_LAB_CLIENT_WRITES=1 y login con rol nexo_client_writer. GET devuelve item y revision; PATCH recibe {"revision":1,"patch":{"name":"Nuevo nombre"}}. Solo name, phone, email y notes. HTTP 409 si la revisión cambió. No modifica asignaciones ni historiales. Sin creación/borrado todavía.
+- Autenticación desde PostgreSQL, filtro tenant/asesor y comprobación de origen de navegador, cuerpo JSON limitado a 16 KiB. Revocaciones posteriores a la autenticación de una operación en curso no la cancelan.
+- Aplicar 0004 solo después de 0001–0003 en laboratorio. No desplegar ni editar copias reales en paralelo con SQLite. El migrador base sigue verificando las 12 tablas originales antes de aplicar 0004.
+- CI añade prueba de dos PATCH concurrentes, una sola escritura y auditoría, permisos entre tenants/asesores, campos protegidos y rechazo de origen ajeno. CI #9 pendiente.

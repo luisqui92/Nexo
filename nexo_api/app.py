@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 import base64
 import hmac
+import json
 import sqlite3
 from pathlib import Path
 
@@ -19,9 +20,11 @@ from .pool import build_pool
 
 
 def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
-               pool_max_size=4, pool_timeout=2.0):
+               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False):
     if (db_path is None) == (postgres_dsn is None):
         raise ValueError('Configure exactly one laboratory database')
+    if enable_client_writes and postgres_dsn is None:
+        raise ValueError('Client writes require PostgreSQL laboratory')
     path = Path(db_path) if db_path is not None else None
     @asynccontextmanager
     async def lifespan(app):
@@ -53,6 +56,18 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
     def error(status, message, headers=None):
         return JSONResponse({'error': message}, status_code=status, headers=headers)
 
+    def basic_allowed(request):
+        if basic_password:
+            try:
+                scheme, encoded = request.headers.get('Authorization', '').split(' ', 1)
+                supplied = base64.b64decode(encoded, validate=True).split(b':', 1)[1]
+                valid = scheme.lower() == 'basic' and hmac.compare_digest(supplied, basic_password.encode())
+            except (ValueError, IndexError):
+                valid = False
+            if not valid:
+                return False
+        return True
+
     @app.get('/healthz')
     def health():
         return {'ok': True}
@@ -78,15 +93,8 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
 
     @app.get('/api/v2/crm/{kind}')
     def list_crm(kind: str, request: Request):
-        if basic_password:
-            try:
-                scheme, encoded = request.headers.get('Authorization', '').split(' ', 1)
-                supplied = base64.b64decode(encoded, validate=True).split(b':', 1)[1]
-                valid = scheme.lower() == 'basic' and hmac.compare_digest(supplied, basic_password.encode())
-            except (ValueError, IndexError):
-                valid = False
-            if not valid:
-                return error(401, 'Acceso no autorizado', {'WWW-Authenticate': 'Basic realm="Nexo"'})
+        if not basic_allowed(request):
+            return error(401, 'Acceso no autorizado', {'WWW-Authenticate': 'Basic realm="Nexo"'})
         try:
             params = {}
             for key, value in request.query_params.multi_items():
@@ -111,5 +119,47 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         except (sqlite3.Error, OSError, DatabaseUnavailable):
             # Never expose DB paths, queries, or private row contents.
             return error(503, 'Datos temporalmente no disponibles')
+
+    if enable_client_writes:
+        from .client_write import client_record
+
+        def execute_client(request, rid, patch=None, revision=None):
+            if not basic_allowed(request):
+                return error(401, 'Acceso no autorizado', {'WWW-Authenticate': 'Basic realm="Nexo"'})
+            pool = app.state.pg_pool
+            if pool is None:
+                return error(503, 'Datos temporalmente no disponibles')
+            try:
+                return client_record(pool, request.headers, rid, patch, revision)
+            except accounts.AccessError as exc:
+                return error(exc.status, str(exc))
+            except ValueError:
+                return error(400, 'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503, 'Datos temporalmente no disponibles')
+
+        @app.get('/api/v2/crm/clients/{rid}')
+        def read_client(rid: str, request: Request):
+            return execute_client(request, rid)
+
+        @app.patch('/api/v2/crm/clients/{rid}')
+        async def update_client(rid: str, request: Request):
+            origin = request.headers.get('Origin')
+            if origin and origin != f'{request.url.scheme}://{request.url.netloc}':
+                return error(403, 'Origen no autorizado')
+            if request.headers.get('Content-Type','').split(';')[0].strip().lower() != 'application/json':
+                return error(415, 'Formato no permitido')
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 16384:
+                    return error(413, 'Solicitud demasiado grande')
+                raw.extend(chunk)
+            try:
+                body = json.loads(raw)
+                if not isinstance(body,dict) or set(body) != {'revision','patch'} or not isinstance(body['patch'],dict):
+                    raise ValueError()
+            except (ValueError, UnicodeError):
+                return error(400, 'Datos inválidos')
+            return await run_in_threadpool(execute_client,request,rid,body['patch'],body['revision'])
 
     return app
