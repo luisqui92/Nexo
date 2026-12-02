@@ -116,6 +116,7 @@ class ProviderBudget(unittest.IsolatedAsyncioTestCase):
             with psycopg.connect(DSN) as owner:
                 owner.execute('DROP SCHEMA nexo CASCADE')
                 owner.execute('DROP ROLE nexo_worker_test')
+                owner.execute('DROP ROLE nexo_provider_worker')
                 owner.execute('DROP ROLE nexo_ai_worker')
                 owner.execute('DROP ROLE nexo_visit_test')
                 owner.execute('DROP ROLE nexo_client_writer')

@@ -101,6 +101,7 @@ class VisitConfirmation(unittest.IsolatedAsyncioTestCase):
             with psycopg.connect(DSN) as owner:
                 owner.execute('DROP SCHEMA nexo CASCADE')
                 owner.execute('DROP ROLE nexo_visit_test')
+                owner.execute('DROP ROLE nexo_provider_worker')
                 owner.execute('DROP ROLE nexo_ai_worker')
                 owner.execute('DROP ROLE nexo_client_writer')
                 owner.execute('DROP ROLE nexo_crm_reader')
