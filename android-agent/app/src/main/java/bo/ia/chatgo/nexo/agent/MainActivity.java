@@ -38,6 +38,7 @@ public final class MainActivity extends Activity {
     private JSONObject profile=new JSONObject(), state=new JSONObject();
     private LinearLayout root, content, nav;
     private TextView status;
+    private Button loginButton;
     private String page="Hoy";
     private boolean busy=false, logged=false, destroyed=false;
     private MediaRecorder recorder;
@@ -87,9 +88,11 @@ public final class MainActivity extends Activity {
         e.setInputType(InputType.TYPE_CLASS_TEXT | (secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:
             multiline?InputType.TYPE_TEXT_FLAG_MULTI_LINE:InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
         if(multiline){e.setMinLines(4);e.setGravity(Gravity.TOP);}else e.setSingleLine(true);
+        if(secret){e.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());e.setTypeface(Typeface.DEFAULT);e.setSaveEnabled(false);}
         l.addView(e,new LinearLayout.LayoutParams(-1,-2));space(l,14);return e;
     }
     private void frame(boolean signed,String title,String subtitle){
+        loginButton=null;
         root=column();root.setBackgroundColor(PAPER);
         root.setOnApplyWindowInsetsListener((v,insets)->{
             if(Build.VERSION.SDK_INT>=30){
@@ -118,12 +121,15 @@ public final class MainActivity extends Activity {
         setContentView(root);root.requestApplyInsets();
     }
     private void notice(String s){if(status!=null){status.setText(s);status.setVisibility(View.VISIBLE);}Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    private void loginBusy(boolean value){
+        if(loginButton!=null){loginButton.setEnabled(!value);loginButton.setText(value?"Conectando…":"Iniciar sesión");}
+    }
     private void job(String label,Work work,Result result){
-        if(busy)return;busy=true;notice(label);
+        if(busy)return;busy=true;loginBusy(true);notice(label);
         io.execute(()->{try{JSONObject data=work.run();ui.post(()->{
-            if(destroyed)return;busy=false;try{result.accept(data);}catch(Exception e){notice("No se pudo presentar la respuesta.");}
-        });}catch(Exception e){ui.post(()->{if(destroyed)return;busy=false;
-            notice(e instanceof ApiError?e.getMessage():"No se pudo conectar. Revisá tu conexión e intentá nuevamente.");
+            if(destroyed)return;busy=false;loginBusy(false);try{result.accept(data);}catch(Exception e){notice("No se pudo presentar la respuesta.");}
+        });}catch(Exception e){ui.post(()->{if(destroyed)return;busy=false;loginBusy(false);
+            notice(e instanceof ApiError?e.getMessage():!logged?"No se pudo conectar con Nexo. Verificá internet y que el servidor esté disponible.":"No se pudo conectar. Revisá tu conexión e intentá nuevamente.");
         });}});
     }
     static final class ApiError extends IOException {ApiError(String s){super(s);}}
@@ -133,7 +139,7 @@ public final class MainActivity extends Activity {
     private JSONObject requestBytes(String method,String path,byte[] data,String mime)throws Exception{
         if(!path.startsWith("/api/"))throw new IOException("Invalid API path");
         HttpsURLConnection c=(HttpsURLConnection)new URL(BASE+path).openConnection();
-        c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(90000);
+        c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(path.equals("/api/auth/agent-login")||!logged?15000:90000);
         c.setRequestMethod(method);c.setRequestProperty("Accept","application/json");
         c.setRequestProperty("Origin",BASE);if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
         try{
@@ -143,7 +149,8 @@ public final class MainActivity extends Activity {
             InputStream raw=code>=400?c.getErrorStream():c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream();
             if(raw!=null)try(InputStream in=raw){byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){
                 if(out.size()+n>8*1024*1024)throw new IOException("Response limit");out.write(buf,0,n);}}
-            String body=out.toString("UTF-8");JSONObject response=new JSONObject(body);
+            String body=out.toString("UTF-8");JSONObject response;
+            try{response=new JSONObject(body);}catch(JSONException e){throw new ApiError("El servidor Nexo no devolvió una respuesta válida (HTTP "+code+").");}
             if(code<200||code>=300)throw new ApiError(response.optString("error","Solicitud no disponible."));
             for(Map.Entry<String,List<String>> h:c.getHeaderFields().entrySet()){
                 if("Set-Cookie".equalsIgnoreCase(h.getKey()))for(String val:h.getValue())
@@ -163,11 +170,11 @@ public final class MainActivity extends Activity {
         logged=false;frame(false,"Tu jornada empieza aquí","Acceso exclusivo para asesores inmobiliarios.");
         EditText user=field(content,"Usuario","",false,false);user.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         EditText pass=field(content,"Contraseña","",true,false);
-        action(content,"Iniciar sesión",true,()->{
+        loginButton=button("Iniciar sesión",true,()->{
             String u=user.getText().toString().trim(),p=pass.getText().toString();
             if(u.isEmpty()||p.isEmpty()){notice("Ingresá usuario y contraseña.");return;}
             pass.setText("");
-            job("Conectando…",()->{JSONObject auth=request("POST","/api/auth/agent-login",obj("username",u,"password",p));
+            job("Conectando…",()->{cookie="";JSONObject auth=request("POST","/api/auth/agent-login",obj("username",u,"password",p));
                 JSONObject identity=auth.getJSONObject("user");
                 if(!"advisor".equals(identity.optString("role"))||!"agency".equals(identity.optString("workspaceKind"))){
                     try{request("POST","/api/auth/logout",obj());}finally{cookie="";}
@@ -176,6 +183,7 @@ public final class MainActivity extends Activity {
                 return obj("profile",identity,"state",request("GET","/api/state",null));
             },r->{profile=r.getJSONObject("profile");state=r.getJSONObject("state");logged=true;show("Hoy");});
         });
+        content.addView(loginButton,new LinearLayout.LayoutParams(-1,dp(52)));space(content,10);
         space(content,12);content.addView(text("Nexo Inmobiliaria · Conexión segura",12,MUTED,false));
     }
     private void section(String name){space(content,14);content.addView(text(name,18,INK,true));space(content,10);}
