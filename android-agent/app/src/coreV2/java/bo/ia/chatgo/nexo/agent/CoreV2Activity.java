@@ -31,6 +31,8 @@ public final class CoreV2Activity extends Activity {
     private String pendingKey="";
     private JSONObject pendingVisit;
     private String pendingVisitKey="";
+    private final java.util.Map<String,JSONObject> commercialPending=new java.util.HashMap<>();
+    private final java.util.Map<String,String> commercialKeys=new java.util.HashMap<>();
     private LinearLayout root,body;
     private TextView status;
     private int selected=0;
@@ -129,7 +131,7 @@ public final class CoreV2Activity extends Activity {
         status.setText(message==null?"No se pudo consultar Core v2. Revisá la conexión y el servidor de prueba.":message);
     }
     private void login(){
-        profile=null;recheck=false;pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";
+        profile=null;recheck=false;pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";commercialPending.clear();commercialKeys.clear();
         frame("Tu cartera","Laboratorio Core v2 · clientes y visitas.",false);
         EditText name=field("Usuario",false),pass=field("Contraseña",true);
         action("Iniciar sesión",true,()->{
@@ -149,6 +151,7 @@ public final class CoreV2Activity extends Activity {
             frame(LABELS[index],profile.optString("name")+" · Consulta de cartera",true);
             if(kind.equals("clients"))action(pendingCreate==null?"Registrar cliente":"Revisar alta pendiente",true,()->clientForm(null,cursor));
             if(kind.equals("visits"))action(pendingVisit==null?"Registrar visita":"Revisar visita pendiente",true,()->beginVisit(cursor));
+            if(kind.equals("events")||kind.equals("operations"))action(commercialPending.containsKey(kind)?"Revisar registro pendiente":kind.equals("events")?"Agendar actividad":"Nueva oportunidad",true,()->beginCommercial(kind,cursor));
             if(records.length()==0)body.addView(text("No hay expedientes asignados en esta página.",15,MUTED,false));
             for(int i=0;i<records.length();i++){
                 JSONObject record=records.getJSONObject(i);showRow(kind,record,cursor);
@@ -180,7 +183,7 @@ public final class CoreV2Activity extends Activity {
         row.addView(text(title(kind,record),16,INK,true));gap(row,4);
         TextView description=text(subtitle(kind,record),13,MUTED,false);description.setMaxLines(2);row.addView(description);
         row.setFocusable(true);row.setClickable(true);
-        row.setOnClickListener(v->{if(!busy){if(kind.equals("clients"))openClient(record.optString("id"),cursor);else if(kind.equals("visits"))openVisit(record.optString("id"),cursor);else detail(kind,record,cursor);}});
+        row.setOnClickListener(v->{if(!busy){if(kind.equals("clients"))openClient(record.optString("id"),cursor);else if(kind.equals("visits"))openVisit(record.optString("id"),cursor);else if(kind.equals("events")||kind.equals("operations"))openCommercial(kind,record.optString("id"),cursor);else detail(kind,record,cursor);}});
         body.addView(row,new LinearLayout.LayoutParams(-1,-2));rule();
     }
     private void openClient(String id,String cursor){
@@ -380,11 +383,147 @@ public final class CoreV2Activity extends Activity {
             detail("visits",saved.getJSONObject("item"),cursor);
         });
     }
+    private void beginCommercial(String kind,String cursor){
+        if(commercialPending.containsKey(kind)){
+            frame("Registro pendiente","Reintentá la misma solicitud para evitar duplicados.",true);
+            action("Reintentar registro",true,()->submitCommercial(kind,cursor));
+            action("Volver",false,()->load(cursor));
+            action("Descartar referencia",false,()->new AlertDialog.Builder(this).setTitle("Descartar referencia")
+                .setMessage("El registro podría estar guardado. Consultá la cartera antes de repetirlo.")
+                .setNegativeButton("Conservar",null).setPositiveButton("Descartar",(d,w)->{commercialPending.remove(kind);commercialKeys.remove(kind);load("");}).show());
+            return;
+        }
+        if(kind.equals("events")){
+            frame("Agendar actividad","Elegí si querés vincularla con tu cartera.",true);
+            action("Actividad personal",true,()->commercialForm(kind,null,null,null,cursor));
+            action("Vincular cliente o inmueble",false,()->pickCommercial(kind,"clients","",cursor,null));
+            action("Volver",false,()->load(cursor));
+        }else pickCommercial(kind,"clients","",cursor,null);
+    }
+    private void pickCommercial(String kind,String link,String after,String cursor,JSONObject client){
+        boolean customer=link.equals("clients"),optional=kind.equals("events");
+        frame(customer?"Elegir cliente":"Elegir inmueble","Cartera asignada",true);
+        action("Cancelar",false,()->load(cursor));
+        task("Consultando cartera…",()->api.page(link,after),result->{
+            frame(customer?"Elegir cliente":"Elegir inmueble","Cartera asignada",true);
+            if(optional)action(customer?"Sin cliente":"Sin inmueble",false,()->{
+                if(customer)pickCommercial(kind,"properties","",cursor,null);
+                else commercialForm(kind,null,client,null,cursor);
+            });
+            JSONArray items=result.getJSONArray("items");
+            if(items.length()==0)body.addView(text("No hay registros asignados en esta página.",14,MUTED,false));
+            for(int i=0;i<items.length();i++){
+                JSONObject item=items.getJSONObject(i);
+                LinearLayout row=column();row.setPadding(0,dp(14),0,dp(14));
+                row.addView(text(title(link,item),16,INK,true));row.addView(text(subtitle(link,item),13,MUTED,false));
+                row.setFocusable(true);row.setClickable(true);
+                row.setOnClickListener(v->{if(!busy){if(customer)pickCommercial(kind,"properties","",cursor,item);else commercialForm(kind,null,client,item,cursor);}});
+                body.addView(row);rule();
+            }
+            if(!result.isNull("nextCursor"))action("Ver más",true,()->pickCommercial(kind,link,result.optString("nextCursor"),cursor,client));
+            if(!after.isEmpty())action("Primera página",false,()->pickCommercial(kind,link,"",cursor,client));
+            action("Cancelar",false,()->load(cursor));
+        });
+    }
+    private void openCommercial(String kind,String id,String cursor){
+        task("Consultando expediente…",()->api.commercial(kind,id),result->commercialForm(kind,result,null,null,cursor));
+    }
+    private Spinner commercialChoice(String label,String[] options,String current){
+        Spinner picker=choose(label,options);
+        picker.setSelection(Math.max(0,java.util.Arrays.asList(options).indexOf(current)));
+        return picker;
+    }
+    private void commercialForm(String kind,JSONObject envelope,JSONObject client,JSONObject property,String cursor){
+        boolean edit=envelope!=null,event=kind.equals("events");
+        JSONObject record=edit?envelope.optJSONObject("item"):new JSONObject();
+        if(record==null){error(null);return;}
+        String id=record.optString("id");long revision=edit?envelope.optLong("revision",0):0;
+        frame(event?(edit?"Editar actividad":"Agendar actividad"):(edit?"Editar oportunidad":"Nueva oportunidad"),
+            edit?"Los vínculos y la asignación no se modifican.":(client==null?"Sin cliente":client.optString("name"))+" · "+(property==null?"Sin inmueble":property.optString("title")),true);
+        String[] types={"Visita","Seguimiento","Llamada","Documentación","Otro"},statuses={"Pendiente","Completada","Cancelada"};
+        String[] stages={"Contacto","Visita","Oferta","Negociación","Cierre","Descartada"},currencies={"USD","BOB"};
+        String firstKey=event?"type":"stage",secondKey=event?"status":"currency";
+        String[] firstOptions=event?types:stages,secondOptions=event?statuses:currencies;
+        if(edit&&(!java.util.Arrays.asList(firstOptions).contains(value(record,firstKey))||
+            !java.util.Arrays.asList(secondOptions).contains(value(record,secondKey)))){
+            error("El registro tiene valores anteriores incompatibles. Consultá a gerencia.");
+            action("Volver",false,()->load(cursor));return;
+        }
+        EditText titleField=event?contactField("Actividad",value(record,"title"),2000,false,InputType.TYPE_CLASS_TEXT):null;
+        Spinner first=commercialChoice(event?"Tipo":"Etapa comercial",firstOptions,value(record,firstKey));
+        Spinner second=commercialChoice(event?"Estado":"Moneda",secondOptions,value(record,secondKey));
+        EditText amount=event?null:contactField("Valor de la operación",value(record,"value"),25,false,InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        java.util.TimeZone tz=java.util.TimeZone.getTimeZone("America/La_Paz");
+        java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm",java.util.Locale.US);
+        fmt.setTimeZone(tz);fmt.setLenient(false);
+        java.util.Calendar date=java.util.Calendar.getInstance(tz);
+        boolean[] dateChanged={false};
+        if(event){
+            if(edit){
+                String old=value(record,"date");
+                try{if(old.length()<16)throw new java.text.ParseException("Fecha",0);date.setTime(fmt.parse(old.substring(0,16)));}
+                catch(Exception e){error("Fecha existente incompatible. Consultá a gerencia.");action("Volver",false,()->load(cursor));return;}
+            }
+            TextView shown=text(fmt.format(date.getTime()).replace("T"," · ")+" · Bolivia",17,INK,true);body.addView(shown);
+            Runnable paint=()->{dateChanged[0]=true;shown.setText(fmt.format(date.getTime()).replace("T"," · ")+" · Bolivia");};
+            action("Elegir fecha",false,()->new android.app.DatePickerDialog(this,(v,y,m,d)->{date.set(y,m,d);paint.run();},date.get(java.util.Calendar.YEAR),date.get(java.util.Calendar.MONTH),date.get(java.util.Calendar.DAY_OF_MONTH)).show());
+            action("Elegir hora",false,()->new android.app.TimePickerDialog(this,(v,h,m)->{date.set(java.util.Calendar.HOUR_OF_DAY,h);date.set(java.util.Calendar.MINUTE,m);paint.run();},date.get(java.util.Calendar.HOUR_OF_DAY),date.get(java.util.Calendar.MINUTE),true).show());
+        }
+        EditText notes=contactField("Notas y próximo paso",value(record,"notes"),4000,true,InputType.TYPE_CLASS_TEXT);
+        action("Guardar",true,()->{
+            try{
+                JSONObject data=new JSONObject();
+                String v1=firstOptions[first.getSelectedItemPosition()],v2=secondOptions[second.getSelectedItemPosition()];
+                String note=notes.getText().toString();
+                if(!edit||!v1.equals(value(record,firstKey)))data.put(firstKey,v1);
+                if(!edit||!v2.equals(value(record,secondKey)))data.put(secondKey,v2);
+                if(!edit||!note.equals(value(record,"notes")))data.put("notes",note);
+                if(event){
+                    String heading=titleField.getText().toString().trim();
+                    if(heading.isEmpty()){error("Completá el título de la actividad.");return;}
+                    if(!edit||!heading.equals(value(record,"title")))data.put("title",heading);
+                    if(!edit||dateChanged[0])data.put("date",fmt.format(date.getTime()));
+                }else{
+                    String raw=amount.getText().toString().trim();
+                    if(!edit||!raw.equals(value(record,"value"))){
+                        if(raw.isEmpty())data.put("value",JSONObject.NULL);
+                        else{double number=Double.parseDouble(raw);if(!Double.isFinite(number)||number<0||number>1e12){error("Revisá el importe.");return;}data.put("value",number);}
+                    }
+                }
+                if(edit&&data.length()==0){status.setText("No hay cambios por guardar.");return;}
+                if(!edit){
+                    if(client!=null)data.put("clientId",client.getString("id"));
+                    if(property!=null)data.put("propertyId",property.getString("id"));
+                }
+                Runnable save=()->{
+                    if(edit)task("Guardando…",()->api.editCommercial(kind,id,revision,data),saved->detail(kind,saved.getJSONObject("item"),cursor));
+                    else{commercialPending.put(kind,data);commercialKeys.put(kind,java.util.UUID.randomUUID().toString());submitCommercial(kind,cursor);}
+                };
+                if(!event&&(v1.equals("Cierre")||v1.equals("Descartada"))&&(!edit||!v1.equals(value(record,"stage"))))
+                    new AlertDialog.Builder(this).setTitle("Confirmar etapa").setMessage("Se registrará "+v1+". No cambia la disponibilidad del inmueble ni genera una factura.")
+                        .setNegativeButton("Revisar",null).setPositiveButton("Confirmar",(d,w)->save.run()).show();
+                else save.run();
+            }catch(JSONException|NumberFormatException e){error("Revisá los datos antes de guardar.");}
+        });
+        if(edit)action("Recargar versión del servidor",false,()->new AlertDialog.Builder(this).setTitle("Recargar expediente")
+            .setMessage("Se descartarán los cambios que no guardaste.").setNegativeButton("Cancelar",null)
+            .setPositiveButton("Recargar",(d,w)->openCommercial(kind,id,cursor)).show());
+        action("Volver",false,()->load(cursor));
+    }
+    private void submitCommercial(String kind,String cursor){
+        JSONObject data=commercialPending.get(kind);String key=commercialKeys.get(kind);
+        if(data==null||key==null)return;
+        frame("Guardando registro","Se conserva la referencia hasta confirmar la respuesta.",true);
+        action("Reintentar registro",true,()->submitCommercial(kind,cursor));action("Volver",false,()->load(cursor));
+        task("Guardando…",()->api.createCommercial(kind,data,key),saved->{
+            commercialPending.remove(kind);commercialKeys.remove(kind);detail(kind,saved.getJSONObject("item"),cursor);
+        });
+    }
     private void logout(){
         if(busy)return;
-        if(pendingCreate!=null||pendingVisit!=null){new AlertDialog.Builder(this).setTitle("Registro sin confirmar")
+        if(pendingCreate!=null||pendingVisit!=null||!commercialPending.isEmpty()){new AlertDialog.Builder(this).setTitle("Registro sin confirmar")
             .setMessage("Si cerrás sesión perderás las referencias de reintento. Los registros podrían estar guardados. Revisá la cartera y las visitas antes de repetirlos.")
-            .setNegativeButton("Conservar sesión",null).setPositiveButton("Cerrar sesión",(d,w)->{pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";logout();}).show();return;}
+            .setNegativeButton("Conservar sesión",null).setPositiveButton("Cerrar sesión",(d,w)->{pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";commercialPending.clear();commercialKeys.clear();logout();}).show();return;}
         // Hide information immediately. A network failure cannot keep data visible.
         profile=null;recheck=false;frame("Cerrando sesión","Eliminando el acceso local.",false);
         busy=true;

@@ -22,7 +22,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0021_agent_auth.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
@@ -100,6 +100,32 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await c.patch(visit_url,headers=auth,json={'revision':1,'patch':{'transcript':'Obsoleto'}})).status_code,409)
                 self.assertEqual((await c.patch(visit_url,headers=auth,json={'revision':2,'patch':{'propertyId':'p2'}})).status_code,400)
                 self.assertEqual((await c.get(visit_url,headers=auth)).json(),edited.json())
+                for kind,body,patch in [
+                    ('events',{'title':'Llamar','date':'2026-12-04T11:30','type':'Seguimiento','status':'Pendiente',
+                               'clientId':item['id'],'propertyId':'p1'},{'status':'Completada'}),
+                    ('operations',{'clientId':item['id'],'propertyId':'p1','stage':'Contacto','currency':'BOB','value':200000},
+                     {'stage':'Oferta','value':190000})]:
+                    endpoint='/api/v2/crm/'+kind
+                    headers={**auth,'Idempotency-Key':'native-'+kind+'-fixture-001'}
+                    blocked=await c.post(endpoint,headers={**auth,'Idempotency-Key':'native-'+kind+'-foreign-001'},json={**body,'clientId':'c2'})
+                    self.assertEqual(blocked.status_code,404,blocked.text)
+                    created_record=await c.post(endpoint,headers=headers,json=body)
+                    self.assertEqual(created_record.status_code,201,created_record.text)
+                    self.assertEqual(created_record.json()['item']['advisorId'],'ana')
+                    replay=await c.post(endpoint,headers=headers,json=body)
+                    self.assertEqual(replay.status_code,200,replay.text)
+                    self.assertEqual(replay.json(),created_record.json())
+                    target=endpoint+'/'+created_record.json()['item']['id']
+                    updated=await c.patch(target,headers=auth,json={'revision':1,'patch':patch})
+                    self.assertEqual(updated.status_code,200,updated.text)
+                    self.assertEqual(updated.json()['revision'],2)
+                    self.assertEqual((await c.patch(target,headers=auth,json={'revision':1,'patch':patch})).status_code,409)
+                    self.assertEqual((await c.patch(target,headers=auth,json={'revision':2,'patch':{'advisorId':'bruno'}})).status_code,400)
+                    self.assertEqual((await c.get(target,headers=auth)).json(),updated.json())
+                standalone=await c.post('/api/v2/crm/events',headers={**auth,'Idempotency-Key':'native-standalone-001'},
+                    json={'title':'Recordatorio','date':'2026-12-04T12:00','type':'Otro','status':'Pendiente'})
+                self.assertEqual(standalone.status_code,201,standalone.text)
+                self.assertEqual(standalone.json()['item']['advisorId'],'ana')
                 with psycopg.connect(DSN) as owner:
                     owner.execute("UPDATE nexo.users SET active=0 WHERE id='ana'")
                 self.assertEqual((await c.get(me,headers=auth)).status_code,401)

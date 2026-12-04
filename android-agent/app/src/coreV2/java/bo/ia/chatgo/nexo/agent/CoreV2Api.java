@@ -113,6 +113,27 @@ final class CoreV2Api {
         verify();
         return checkedClient(request("PATCH","crm/visits/"+id,new JSONObject().put("revision",revision).put("patch",patch)),id);
     }
+    private void commercialKind(String kind)throws IOException{
+        if(!"events".equals(kind)&&!"operations".equals(kind))throw new IOException("Tipo inválido");
+    }
+    JSONObject commercial(String kind,String id)throws Exception{
+        commercialKind(kind);if(!validId(id))throw new IOException("Identificador inválido");
+        verify();return checkedClient(request("GET","crm/"+kind+"/"+id,null),id);
+    }
+    JSONObject createCommercial(String kind,JSONObject payload,String key)throws Exception{
+        commercialKind(kind);
+        if(key==null||!key.matches("[A-Za-z0-9_-]{16,128}"))throw new IOException("Solicitud inválida");
+        verify();JSONObject result=checkedClient(request("POST","crm/"+kind,payload,key),"");
+        JSONObject item=result.getJSONObject("item");
+        for(String field:new String[]{"clientId","propertyId"})
+            if(!payload.optString(field,"").equals(item.isNull(field)?"":item.optString(field,"")))
+                throw new IOException("Vínculos inválidos");
+        return result;
+    }
+    JSONObject editCommercial(String kind,String id,long revision,JSONObject patch)throws Exception{
+        commercialKind(kind);if(!validId(id)||revision<1)throw new IOException("Revisión inválida");
+        verify();return checkedClient(request("PATCH","crm/"+kind+"/"+id,new JSONObject().put("revision",revision).put("patch",patch)),id);
+    }
     private JSONObject request(String method,String path,JSONObject body)throws Exception{
         return request(method,path,body,null);
     }
