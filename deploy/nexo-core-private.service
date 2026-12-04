@@ -1,0 +1,33 @@
+[Unit]
+Description=Nexo Core v2 - private pilot
+After=network.target postgresql.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=nexo-core
+Group=nexo-core
+WorkingDirectory=/opt/nexo-core
+EnvironmentFile=/etc/nexo-core/private.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/nexo-core/.venv/bin/python -m nexo_api.private_service
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

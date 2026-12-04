@@ -73,6 +73,8 @@ def bootstrap(dsn,expected_db,*,directory=MIGRATIONS):
             conn.execute(sql)
             conn.execute('INSERT INTO nexo.schema_migrations(name,sha256) VALUES(%s,%s)',(name,sha))
             new+=1
+        # Release metadata only; never grant mutation of the migration ledger.
+        conn.execute('GRANT SELECT ON nexo.schema_migrations TO nexo_crm_reader')
         return {'applied':new,'version':migrations[-1][0],'total':len(migrations)}
 
 def provision_first_agency(dsn,expected_db,*,company,username,name,password):
