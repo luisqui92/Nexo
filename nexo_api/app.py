@@ -307,6 +307,25 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 return error(400, 'Datos inválidos')
             return await run_in_threadpool(execute_client,request,rid,body['patch'],body['revision'])
 
+        from .dashboard import read_dashboard
+
+        def dashboard(request,**kwargs):
+            if not basic_allowed(request): return error(401,'Acceso no autorizado')
+            pool=app.state.pg_pool
+            if pool is None: return error(503,'Datos temporalmente no disponibles')
+            try: return read_dashboard(pool,request.headers,**kwargs)
+            except accounts.AccessError as exc: return error(exc.status,str(exc))
+            except ValueError: return error(400,'Datos inválidos')
+            except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+        @app.get('/api/v2/reports/commercial')
+        def commercial_report(request: Request,advisor: str=None):
+            return dashboard(request,report=True,advisor=advisor)
+
+        @app.get('/api/v2/notifications')
+        def actionable_inbox(request: Request,limit: int=25,after: str=''):
+            return dashboard(request,limit=limit,after=after)
+
         from .client_preferences import preference_record,matching_page
 
         def execute_preferences(request,rid,payload=None,**kwargs):

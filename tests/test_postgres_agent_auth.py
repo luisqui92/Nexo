@@ -22,7 +22,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql','0028_marketplace.sql','0029_inquiry_review.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql','0028_marketplace.sql','0029_inquiry_review.sql','0030_commercial_reporting.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
@@ -281,6 +281,61 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                     owner.execute("UPDATE nexo.publications SET blocked=1 WHERE id=%s",(pid,))
                 self.assertEqual((await c.get(catalog+'/'+pid)).status_code,404)
                 self.assertEqual((await c.put(manage+'p1',headers=mh,json={**listing,'propertyRevision':2,'revision':3})).status_code,409)
+                # Reports are snapshot totals, not revenue; advisor scope and currencies stay separate.
+                report='/api/v2/reports/commercial'
+                notifications='/api/v2/notifications'
+                with psycopg.connect(DSN) as owner:
+                    for rid,wid,adviser,kind,fields in [
+                        ('alert-old','a','ana','events',{'status':'Pendiente','date':'2000-01-01T10:00','title':'Vencida'}),
+                        ('alert-invalid','a','ana','events',{'status':'Pendiente','date':'2000-02-30T10:00','title':'Fecha inválida'}),
+                        ('alert-future','a','ana','events',{'status':'Pendiente','date':'2999-01-01T10:00','title':'Futura'}),
+                        ('alert-other','a','bruno','events',{'status':'Pendiente','date':'2000-01-01T10:00','title':'Otro asesor'}),
+                        ('alert-foreign','b','other','events',{'status':'Pendiente','date':'2000-01-01T10:00','title':'Otro espacio'}),
+                        ('alert-unassigned','a',None,'clients',{'name':'Sin asignar'}),
+                        ('op-usd','a','bruno','operations',{'stage':'Oferta','currency':'USD','value':50000}),
+                        ('op-unknown','a','ana','operations',{'stage':'Oferta','currency':'BOB','value':None}),
+                        ('op-foreign','b','other','operations',{'stage':'Oferta','currency':'BOB','value':900000})]:
+                        owner.execute("INSERT INTO nexo.records(id,kind,body,updated,workspace_id) VALUES (%s,%s,%s,'2026-10-01',%s)",
+                            (rid,kind,Jsonb({'id':rid,'advisorId':adviser,**fields}),wid))
+                    owner.execute("INSERT INTO nexo.inquiries(id,publication_id,workspace_id,publisher_id,body,status,created,core_request_key,core_digest) VALUES('alert-lead',%s,'a','admin',%s,'Nueva','2026','fixture-alert-lead-001',%s)",
+                        (pid,Jsonb({'phone':'+59171111111','name':'Privado'}),'a'*64))
+                self.assertEqual((await c.get(report,headers=auth)).status_code,403)
+                self.assertEqual((await c.get(report)).status_code,401)
+                self.assertEqual((await c.get(report+'?advisor=other',headers=mh)).status_code,404)
+                snapshot=await c.get(report,headers=mh)
+                self.assertEqual(snapshot.status_code,200,snapshot.text)
+                stats=snapshot.json()
+                self.assertEqual(stats['basis'],'current_state_not_revenue')
+                self.assertEqual(stats['counts']['unassignedClients'],1)
+                self.assertEqual(stats['inquiries'],{'new':1,'converted':2,'discarded':1})
+                amounts={(x['stage'],x['currency']):(x['declaredValue'],x['count'],x['unknownValue']) for x in stats['pipeline']}
+                self.assertEqual(amounts[('Oferta','BOB')],(190000,2,1))
+                self.assertEqual(amounts[('Oferta','USD')],(50000,1,0))
+                filtered=await c.get(report+'?advisor=ana',headers=mh)
+                self.assertEqual(filtered.status_code,200,filtered.text)
+                self.assertEqual(filtered.json()['pipeline'][0]['currency'],'BOB')
+                self.assertIsNone(filtered.json()['inquiries'])
+                foreign=await c.get(report,headers=bh)
+                self.assertEqual(foreign.json()['pipeline'][0]['declaredValue'],900000)
+                agent_alerts=await c.get(notifications,headers=auth)
+                self.assertEqual(agent_alerts.status_code,200,agent_alerts.text)
+                by_id={x['id']:x for x in agent_alerts.json()['items']}
+                self.assertEqual(by_id['alert-old']['category'],'overdue')
+                self.assertTrue({'alert-other','alert-invalid','alert-future','alert-foreign','alert-lead','alert-unassigned'}.isdisjoint(by_id))
+                all_alerts=await c.get(notifications,headers=mh)
+                self.assertEqual(all_alerts.status_code,200,all_alerts.text)
+                ids={x['id'] for x in all_alerts.json()['items']}
+                self.assertTrue({'alert-old','alert-other','alert-lead','alert-unassigned'}<=ids)
+                self.assertNotIn('alert-foreign',ids)
+                self.assertNotIn('+59171111111',all_alerts.text)
+                first_alert=await c.get(notifications+'?limit=1',headers=mh)
+                page=first_alert.json()
+                second_alert=await c.get(notifications+'?limit=1&after='+page['nextCursor'],headers=mh)
+                self.assertNotEqual(page['items'][0]['id'],second_alert.json()['items'][0]['id'])
+                self.assertEqual((await c.get(notifications+'?after=bad',headers=auth)).status_code,400)
+                with psycopg.connect(DSN) as owner:
+                    owner.execute("UPDATE nexo.records SET body=body||%s WHERE id='alert-old'",(Jsonb({'status':'Completada'}),))
+                self.assertNotIn('alert-old',{x['id'] for x in (await c.get(notifications,headers=auth)).json()['items']})
                 team='/api/v2/team/advisors'
                 self.assertEqual((await c.get(team,headers=auth)).status_code,403)
                 self.assertEqual((await c.get(team)).status_code,401)
