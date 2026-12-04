@@ -224,6 +224,28 @@ class TeamAccess(unittest.TestCase):
         self.assertEqual(request('PATCH',endpoint,{'stage':'Cierre'},cookie=self.ca)['status'],200)
         self.assertEqual(request('GET','/api/properties/'+self.property['id'])['data']['status'],'Disponible')
 
+    def test_agent_sheet_draft_validation_and_atomic_confirmation(self):
+        v=self.visit();path='/api/visits/'+v['id']
+        sheet={'summary':'Visita revisada','budget':120000,'offer':110000,'currency':'BOB',
+               'interest':'Medio','needs':['Ascensor'],'nextStep':'Llamar','followUp':'2026-12-05'}
+        self.assertEqual(request('PATCH',path,{'sheet':sheet},cookie=self.cb)['status'],404)
+        for invalid in ({**sheet,'offer':True},{**sheet,'needs':[{'bad':'value'}]},
+                        {**sheet,'followUp':'2026-02-30'},{**sheet,'interest':'Inventado'}):
+            self.assertEqual(request('PATCH',path,{'sheet':invalid},cookie=self.ca)['status'],400)
+        saved=request('PATCH',path,{'sheet':sheet},cookie=self.ca)
+        self.assertEqual(saved['status'],200,saved)
+        self.assertEqual(saved['data']['status'],'Borrador')
+        self.assertEqual(request('GET',path)['data']['sheet']['offer'],110000)
+        self.assertEqual(request('POST',path+'/confirm',{'sheet':{**sheet,'currency':None},'updateClient':True},cookie=self.ca)['status'],400)
+        self.assertEqual(request('POST',path+'/confirm',{'sheet':{**sheet,'nextStep':None},'createFollowUp':True},cookie=self.ca)['status'],400)
+        self.assertEqual(request('GET',path)['data']['status'],'Borrador')
+        confirmed=request('POST',path+'/confirm',{'sheet':sheet,'updateClient':True,'createFollowUp':True},cookie=self.ca)
+        self.assertEqual(confirmed['status'],200,confirmed)
+        self.assertEqual(confirmed['data']['sheet']['offer'],110000)
+        self.assertEqual(request('GET','/api/clients/'+self.client['id'])['data']['budget'],120000)
+        self.assertEqual(request('PATCH',path,{'sheet':sheet},cookie=self.ca)['status'],409)
+        self.assertEqual(request('POST',path+'/confirm',{'sheet':sheet},cookie=self.ca)['status'],409)
+
     def test_visit_confirmation_and_transfer_preserve_authorship(self):
         v=self.visit()
         self.assertEqual(v['advisor'],'Ana Asesora');self.assertEqual(v['recordedById'],self.a['id'])

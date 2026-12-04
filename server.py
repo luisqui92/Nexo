@@ -178,6 +178,39 @@ def external_json(url, payload, headers):
     request = urllib.request.Request(url, data=json.dumps(payload).encode(), headers={'Content-Type':'application/json', **headers})
     with urllib.request.urlopen(request,timeout=60) as response: return json.load(response)
 
+def checked_visit_sheet(sheet):
+    """Strict shared validation for saved drafts and final confirmations."""
+    if not isinstance(sheet,dict): raise ValueError('Revisá la hoja de visita')
+    lists=('needs','zones','likes','objections','questions','agreements')
+    texts=('summary','nextStep','followUp')
+    fields=set(lists+texts+('budget','offer','currency','interest'))
+    if set(sheet)-fields: raise ValueError('Campo desconocido en la hoja')
+    result={}
+    for key in lists:
+        items=sheet.get(key,[])
+        if not isinstance(items,list) or len(items)>30 or any(not isinstance(x,str) or len(x)>1000 for x in items):
+            raise ValueError('Revisá las listas de la hoja (hasta 30 elementos)')
+        result[key]=list(dict.fromkeys(x.strip() for x in items if x.strip()))
+    for key in texts:
+        value=sheet.get(key)
+        if value is not None and (not isinstance(value,str) or len(value)>2000):
+            raise ValueError('Texto de hoja inválido')
+        result[key]=value.strip() or None if isinstance(value,str) else None
+    for key in ('budget','offer'):
+        value=sheet.get(key)
+        if value is not None and (type(value) not in (int,float) or not math.isfinite(value) or not 0<value<=1e12):
+            raise ValueError('Presupuesto u oferta inválidos')
+        result[key]=value
+    for key,allowed in (('currency',('USD','BOB')),('interest',('Alto','Medio','Bajo'))):
+        value=sheet.get(key)
+        if value is not None and value not in allowed: raise ValueError('Moneda o interés inválido')
+        result[key]=value
+    if result['followUp']:
+        if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}',result['followUp']):
+            raise ValueError('La fecha de seguimiento debe ser AAAA-MM-DD')
+        valid_date(result['followUp'])
+    return result
+
 def analyse(text):
     key = openai_key()
     if not key: return {'sheet':extract_visit(text),'method':'automatic','source':'text'}
@@ -509,16 +542,20 @@ class Handler(BaseHTTPRequestHandler):
                         job=self.get_record(conn,visit['transcriptionJobId'],'transcription_jobs')
                         if job.get('provider')=='openai' and job.get('status') in ('queued','processing'):
                             return self.reply(409,{'error':'Esperá a que termine la transcripción antes de confirmar la hoja.'})
-                    body = self.body(); sheet=body.get('sheet')
-                    if not isinstance(sheet,dict): raise ValueError('Revisá la hoja antes de confirmar')
-                    for k in ('needs','zones','likes','objections','questions','agreements'):
-                        if not isinstance(sheet.get(k,[]),list): raise ValueError('Campos de la hoja inválidos')
-                    if sheet.get('budget') is not None and float(sheet['budget'])<=0: raise ValueError('Presupuesto inválido')
+                    body = self.body()
+                    if not isinstance(body,dict): raise ValueError('Datos inválidos')
+                    sheet=checked_visit_sheet(body.get('sheet'))
+                    for flag in ('updateClient','createFollowUp'):
+                        if flag in body and type(body[flag]) is not bool: raise ValueError('Opción de confirmación inválida')
+                    if body.get('updateClient') and sheet['budget'] is not None and not sheet['currency']:
+                        raise ValueError('Confirmá la moneda antes de actualizar el presupuesto del cliente')
+                    if body.get('createFollowUp') and (not sheet['nextStep'] or not sheet['followUp']):
+                        raise ValueError('Completá el próximo paso y la fecha de seguimiento')
                     if body.get('updateClient'):
                         client = self.get_record(conn,visit['clientId'],'clients')
                         for k in ('needs','zones'): client[k]=list(dict.fromkeys(client.get(k,[])+sheet.get(k,[])))
-                        for k in ('budget','currency'):
-                            if sheet.get(k): client[k]=sheet[k]
+                        if sheet['budget'] is not None:
+                            client['budget']=sheet['budget'];client['currency']=sheet['currency']
                         validate(conn,'clients',client); put(conn,'clients',client)
                     if body.get('createFollowUp') and sheet.get('nextStep'):
                         date = clean(sheet.get('followUp'))
@@ -725,7 +762,9 @@ class Handler(BaseHTTPRequestHandler):
                         else:
                             obj['id']=str(uuid.uuid4());obj['createdAt']=now()
                             if kind=='visits': obj['status']='Borrador'
-                        if kind=='visits': obj['status']='Borrador';obj.pop('confirmedAt',None)
+                        if kind=='visits':
+                            obj['status']='Borrador';obj.pop('confirmedAt',None)
+                            if obj.get('sheet') is not None: obj['sheet']=checked_visit_sheet(obj['sheet'])
                         self.prepare_record(conn,kind,obj,old);put(conn,kind,obj)
                         return self.reply(201 if method=='POST' else 200,obj)
                     if method=='DELETE':

@@ -474,7 +474,7 @@ public final class MainActivity extends Activity {
     private void openVisit(JSONObject v){
         upsertVisit(v);page="Visitas";visit=v;sheet=v.optJSONObject("sheet");
         frame(true,name("clients",v.optString("clientId"),"name"),name("properties",v.optString("propertyId"),"title")+" · "+v.optString("status"));
-        if("Confirmada".equals(v.optString("status"))){content.addView(text(sheet==null?"Hoja confirmada":sheet.optString("summary"),16,INK,false));attachmentSection("visits",v.optString("id"),false);action(content,"Volver",false,()->show("Visitas"));return;}
+        if("Confirmada".equals(v.optString("status"))){showConfirmedSheet(sheet);attachmentSection("visits",v.optString("id"),false);action(content,"Volver",false,()->show("Visitas"));return;}
         consent=new CheckBox(this);consent.setText("Las personas presentes autorizan la grabación.");consent.setTextColor(INK);content.addView(consent);space(content,10);
         if(v.isNull("audioId")||v.optString("audioId").isEmpty()){
             if(pendingForVisit(v.optString("id")))action(content,"Ver grabación pendiente",true,()->show("Hoy"));
@@ -484,7 +484,10 @@ public final class MainActivity extends Activity {
         transcript=field(content,"Transcripción / notas",v.optString("transcript",""),false,true);
         action(content,"Guardar borrador",false,()->saveText(false));
         if(!pendingForVisit(v.optString("id")))action(content,"Preparar hoja de visita",true,()->saveText(true));
-        if(sheet!=null&&!pendingForVisit(v.optString("id")))action(content,"Revisar hoja existente",false,()->review(sheet));
+        if(sheet!=null&&!pendingForVisit(v.optString("id")))action(content,"Revisar hoja existente",false,()->{
+            if(!transcript.getText().toString().trim().equals(v.optString("transcript","").trim())){notice("Guardá primero las notas. Revisá la hoja después.");return;}
+            review(sheet);
+        });
         attachmentSection("visits",v.optString("id"),true);
     }
     private void attachmentSection(String kind,String id,boolean writable){
@@ -690,39 +693,105 @@ public final class MainActivity extends Activity {
     private void saveText(boolean analyse){
         JSONObject v=visit;String value=transcript.getText().toString().trim();
         if(analyse&&value.length()<15){notice("Agregá una transcripción de al menos 15 caracteres.");return;}
-        job(analyse?"Preparando hoja…":"Guardando…",()->{
-            JSONObject saved=request("PATCH","/api/visits/"+enc(v.getString("id")),obj("transcript",value));
+        if(analyse&&pendingForVisit(v.optString("id"))){notice("Sincronizá primero la grabación.");return;}
+        boolean changed=!value.equals(v.optString("transcript","").trim());
+        Runnable save=()->job(analyse?"Preparando hoja…":"Guardando…",()->{
+            String path="/api/visits/"+enc(v.getString("id"));
+            JSONObject patch=obj("transcript",value);
+            if(changed)patch.put("sheet",JSONObject.NULL);
+            JSONObject saved=request("PATCH",path,patch);
             if(!analyse)return obj("visit",saved);
-            return obj("visit",saved,"sheet",request("POST","/api/analyse",obj("text",value)).getJSONObject("sheet"));
-        },r->{visit=r.getJSONObject("visit");JSONObject draft=r.optJSONObject("sheet");if(draft==null)openVisit(visit);else review(draft);});
+            JSONObject generated=request("POST","/api/analyse",obj("text",value));
+            JSONObject updated=request("PATCH",path,obj("sheet",generated.getJSONObject("sheet"),"method",generated.optString("method")));
+            return obj("visit",updated);
+        },r->{JSONObject saved=r.getJSONObject("visit");openVisit(saved);if(analyse&&sheet!=null)review(sheet);});
+        if(v.optJSONObject("sheet")!=null&&(analyse||changed)){
+            new AlertDialog.Builder(this).setTitle("Actualizar hoja")
+                .setMessage(analyse?"Se reemplazará el borrador de la hoja con un nuevo análisis.":"Al cambiar la transcripción se descartará la hoja anterior. Podrás preparar otra.")
+                .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(d,w)->save.run()).show();
+        }else save.run();
+    }
+    private static final String[][] SHEET_FIELDS={{"summary","Resumen"},{"needs","Necesidades"},{"zones","Zonas"},{"likes","Le gustó"},{"objections","Objeciones"},{"questions","Preguntas"},{"agreements","Acuerdos"},{"nextStep","Próximo paso"},{"followUp","Fecha de seguimiento (AAAA-MM-DD)"}};
+    private boolean listField(String key){return Arrays.asList("needs","zones","likes","objections","questions","agreements").contains(key);}
+    private Object sheetAmount(String raw){
+        if(raw.trim().isEmpty())return JSONObject.NULL;
+        double n=Double.parseDouble(raw.trim());
+        if(!Double.isFinite(n)||n<=0||n>1e12)throw new NumberFormatException();
+        return n;
+    }
+    private void showConfirmedSheet(JSONObject draft){
+        if(draft==null){content.addView(text("Hoja confirmada",16,INK,true));return;}
+        for(String[] field:SHEET_FIELDS){
+            String value=listField(field[0])?lines(draft,field[0]):value(draft,field[0]);
+            if(!value.isEmpty())row(field[1],value,null);
+        }
+        String currency=value(draft,"currency");String suffix=currency.isEmpty()?" · moneda no indicada":" "+currency;
+        if(!value(draft,"budget").isEmpty())row("Presupuesto",value(draft,"budget")+suffix,null);
+        if(!value(draft,"offer").isEmpty())row("Oferta",value(draft,"offer")+suffix,null);
+        if(!value(draft,"interest").isEmpty())row("Interés",value(draft,"interest"),null);
+        space(content,12);
+        content.addView(text("Hoja confirmada · solo lectura",13,MUTED,true));
     }
     private void review(JSONObject draft){
         JSONObject target=visit;
-        frame(true,"Revisar hoja","Verificá la información antes de incorporarla al historial.");
+        if(target==null||pendingForVisit(target.optString("id"))){notice("Sincronizá primero la grabación.");return;}
+        frame(true,"Revisar hoja","Verificá lo conversado antes de incorporarlo al historial.");
+        if("automatic".equals(target.optString("method")))content.addView(text("Borrador organizado desde el texto, sin análisis de IA.",13,MUTED,false));
+        else if("ai".equals(target.optString("method")))content.addView(text("Borrador preparado con IA. Confirmá cada dato.",13,MUTED,false));
+        space(content,12);
         LinkedHashMap<String,EditText> edits=new LinkedHashMap<>();
-        for(String[] f:new String[][]{{"summary","Resumen"},{"needs","Necesidades"},{"zones","Zonas"},{"likes","Le gustó"},{"objections","Objeciones"},{"questions","Preguntas"},{"agreements","Acuerdos"},{"nextStep","Próximo paso"},{"followUp","Fecha de seguimiento (AAAA-MM-DD)"}}){
-            Object x=draft.opt(f[0]);String value=x==null||x==JSONObject.NULL?"":x.toString();
-            if(x instanceof JSONArray){List<String> lines=new ArrayList<>();JSONArray a=(JSONArray)x;for(int i=0;i<a.length();i++)lines.add(a.optString(i));value=String.join("\n",lines);}
-            edits.put(f[0],field(content,f[1],value,false,!f[0].equals("followUp")));
+        for(String[] f:SHEET_FIELDS){
+            String initial=listField(f[0])?lines(draft,f[0]):value(draft,f[0]);
+            edits.put(f[0],field(content,f[1],initial,false,!f[0].equals("followUp")));
         }
-        content.addView(text("Presupuesto detectado: "+draft.optString("currency","")+" "+draft.optString("budget","Sin definir"),14,MUTED,false));space(content,12);
-        CheckBox follow=new CheckBox(this);follow.setText("Crear seguimiento en agenda");content.addView(follow);
-        action(content,"Confirmar hoja",true,()->{
+        section("Condiciones comerciales");
+        EditText budget=field(content,"Presupuesto",value(draft,"budget"),false,false);
+        budget.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText offer=field(content,"Oferta",value(draft,"offer"),false,false);
+        offer.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        String[] currencies={"No indicada","USD","BOB"},interests={"No indicado","Alto","Medio","Bajo"};
+        Spinner currency=select("Moneda",currencies,value(draft,"currency")),interest=select("Interés expresado",interests,value(draft,"interest"));
+        CheckBox apply=new CheckBox(this);apply.setText("Actualizar preferencias y presupuesto del cliente");content.addView(apply);
+        CheckBox follow=new CheckBox(this);follow.setText("Crear seguimiento en agenda");content.addView(follow);space(content,12);
+        java.util.function.Function<Boolean,Runnable> operation=confirm->()->{
             try{
+                JSONObject edited=new JSONObject();
                 for(Map.Entry<String,EditText> e:edits.entrySet()){
                     String val=e.getValue().getText().toString().trim(),key=e.getKey();
-                    if(Arrays.asList("needs","zones","likes","objections","questions","agreements").contains(key)){
-                        JSONArray a=new JSONArray();for(String line:val.split("\n"))if(!line.trim().isEmpty())a.put(line.trim());draft.put(key,a);
-                    }else draft.put(key,val.isEmpty()?JSONObject.NULL:val);
+                    if(listField(key)){
+                        JSONArray a=splitLines(val);
+                        if(a.length()>30){notice("Cada lista admite hasta 30 elementos.");return;}
+                        for(int i=0;i<a.length();i++)if(a.optString(i).length()>1000){notice("Una entrada de la hoja es demasiado larga.");return;}
+                        edited.put(key,a);
+                    }else{
+                        if(val.length()>2000){notice("Revisá la extensión de los campos.");return;}
+                        edited.put(key,val.isEmpty()?JSONObject.NULL:val);
+                    }
                 }
-                boolean create=follow.isChecked();
-                if(create&&(!draft.optString("followUp","").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")||draft.isNull("nextStep"))){notice("Completá fecha y próximo paso.");return;}
+                edited.put("budget",sheetAmount(budget.getText().toString()));edited.put("offer",sheetAmount(offer.getText().toString()));
+                edited.put("currency",currency.getSelectedItemPosition()==0?JSONObject.NULL:currencies[currency.getSelectedItemPosition()]);
+                edited.put("interest",interest.getSelectedItemPosition()==0?JSONObject.NULL:interests[interest.getSelectedItemPosition()]);
+                String date=value(edited,"followUp");
+                if(!date.isEmpty()){
+                    SimpleDateFormat dateFormat=new SimpleDateFormat("yyyy-MM-dd",Locale.US);dateFormat.setLenient(false);
+                    if(!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")||!date.equals(dateFormat.format(dateFormat.parse(date)))){notice("Revisá la fecha de seguimiento.");return;}
+                }
+                String id=target.getString("id");
+                if(!confirm){
+                    job("Guardando borrador…",()->request("PATCH","/api/visits/"+enc(id),obj("sheet",edited)),saved->{openVisit(saved);notice("Borrador guardado.");});
+                    return;
+                }
+                boolean update=apply.isChecked(),create=follow.isChecked();
+                if(update&&!edited.isNull("budget")&&edited.isNull("currency")){notice("Confirmá la moneda del presupuesto.");return;}
+                if(create&&(date.isEmpty()||edited.isNull("nextStep"))){notice("Completá fecha y próximo paso.");return;}
                 new AlertDialog.Builder(this).setTitle("Confirmar visita").setMessage("La hoja quedará en el historial de gerencia y ya no podrá editarse.")
-                    .setNegativeButton("Revisar",null).setPositiveButton("Confirmar",(d,w)->job("Confirmando…",()->request("POST","/api/visits/"+enc(target.getString("id"))+"/confirm",
-                    obj("sheet",draft,"updateClient",false,"createFollowUp",create)),v->refresh("Visitas"))).show();
-            }catch(JSONException e){notice("Revisá los campos.");}
-        });
-        action(content,"Volver al borrador",false,()->openVisit(target));
+                    .setNegativeButton("Revisar",null).setPositiveButton("Confirmar",(d,w)->job("Confirmando…",()->request("POST","/api/visits/"+enc(id)+"/confirm",
+                        obj("sheet",edited,"updateClient",update,"createFollowUp",create)),saved->{openVisit(saved);notice("Hoja confirmada.");})).show();
+            }catch(NumberFormatException|JSONException|java.text.ParseException e){notice("Revisá los importes y la fecha de seguimiento.");}
+        };
+        action(content,"Guardar borrador",false,operation.apply(false));
+        action(content,"Confirmar hoja",true,operation.apply(true));
+        action(content,"Volver a la visita",false,()->openVisit(target));
     }
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){super.onRequestPermissionsResult(code,p,r);if(code==MIC)notice(r.length==1&&r[0]==PackageManager.PERMISSION_GRANTED?"Micrófono autorizado. Tocá Grabar conversación.":"Permiso de micrófono denegado.");}
     @Override public void onBackPressed(){if(recorder!=null||busy){notice("Terminá la operación actual.");return;}if(logged)show("Hoy");else super.onBackPressed();}
