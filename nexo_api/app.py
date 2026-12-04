@@ -133,6 +133,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         from .event_write import event_request
         from .analysis_queue import analysis_request
         from .ai_usage import read_usage
+        from .media_intents import media_request
 
         def execute_client(request, rid, patch=None, revision=None):
             if not basic_allowed(request):
@@ -447,5 +448,41 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 return error(exc.status,str(exc))
             except DatabaseUnavailable:
                 return error(503,'Datos temporalmente no disponibles')
+
+        def execute_media(request,**kwargs):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            pool=app.state.pg_pool
+            if pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            try:
+                item,status=media_request(pool,request.headers,**kwargs)
+                return JSONResponse(item,status_code=status)
+            except accounts.AccessError as exc:
+                return error(exc.status,str(exc))
+            except ValueError:
+                return error(400,'Datos inválidos')
+            except DatabaseUnavailable:
+                return error(503,'Datos temporalmente no disponibles')
+
+        @app.post('/api/v2/media/records/{rid}/uploads')
+        async def reserve_media(rid: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            return await run_in_threadpool(execute_media,request,rid=rid,key=request.headers.get('Idempotency-Key'),payload=body)
+
+        @app.get('/api/v2/media/uploads/{upload_id}')
+        def read_media(upload_id: str,request: Request):
+            return execute_media(request,upload_id=upload_id)
+
+        @app.post('/api/v2/media/uploads/{upload_id}/cancel')
+        async def cancel_media(upload_id: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse):
+                return body
+            if body!={}:
+                return error(400,'Datos inválidos')
+            return await run_in_threadpool(execute_media,request,upload_id=upload_id,cancel=True)
 
     return app
