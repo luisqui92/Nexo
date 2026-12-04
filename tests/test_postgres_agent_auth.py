@@ -415,6 +415,57 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 with psycopg.connect(DSN) as owner:
                     owner.execute("UPDATE nexo.workspace_subscriptions SET status='active' WHERE workspace_id='a'")
                     self.assertEqual(owner.execute("SELECT monthly_attempts FROM nexo.ai_usage_limits WHERE workspace_id='a'").fetchone()[0],20)
+                # Self-service password change and all-session revocation across two devices.
+                password_url='/api/v2/auth/agent-password'
+                all_url='/api/v2/auth/agent-logout-all'
+                first_bruno=await c.post(login,json={'username':'bruno','password':password})
+                second_bruno=await c.post(login,json={'username':'bruno','password':password})
+                self.assertEqual(first_bruno.status_code,200,first_bruno.text)
+                self.assertEqual(second_bruno.status_code,200,second_bruno.text)
+                br1={'Cookie':first_bruno.headers['set-cookie'].split(';',1)[0]}
+                br2={'Cookie':second_bruno.headers['set-cookie'].split(';',1)[0]}
+                old_client=await c.get(url+'/c2',headers=br1)
+                self.assertEqual(old_client.status_code,200,old_client.text)
+                self.assertEqual((await c.post(password_url,headers=br1,json={'currentPassword':password,'newPassword':password})).status_code,400)
+                new_password='bruno-replacement-fixture-123'
+                change={'currentPassword':password,'newPassword':new_password}
+                self.assertEqual((await c.post(password_url,headers={**br1,'Origin':'https://foreign.example'},json=change)).status_code,403)
+                self.assertEqual((await c.post('/api/v2/auth/manager-password',headers=br1,json=change)).status_code,401)
+                self.assertEqual((await c.post(password_url,headers=br1,json={**change,'currentPassword':'incorrect'})).status_code,401)
+                self.assertEqual((await c.get(me,headers=br2)).status_code,200)
+                changed=await c.post(password_url,headers=br1,json=change)
+                self.assertEqual(changed.status_code,200,changed.text)
+                self.assertEqual(changed.json(),{'ok':True,'reauthenticate':True})
+                self.assertIn('Max-Age=0',changed.headers['set-cookie'])
+                for stale in (br1,br2):
+                    self.assertEqual((await c.get(me,headers=stale)).status_code,401)
+                    self.assertEqual((await c.get(url,headers=stale)).status_code,401)
+                self.assertEqual((await c.post(login,json={'username':'bruno','password':password})).status_code,401)
+                fresh=await c.post(login,json={'username':'bruno','password':new_password})
+                self.assertEqual(fresh.status_code,200,fresh.text)
+                br3={'Cookie':fresh.headers['set-cookie'].split(';',1)[0]}
+                self.assertEqual((await c.get(url+'/c2',headers=br3)).json(),old_client.json())
+                fresh2=await c.post(login,json={'username':'bruno','password':new_password})
+                self.assertEqual(fresh2.status_code,200,fresh2.text)
+                br4={'Cookie':fresh2.headers['set-cookie'].split(';',1)[0]}
+                self.assertEqual((await c.post(all_url,headers=br3,json={'currentPassword':new_password})).status_code,200)
+                self.assertEqual((await c.get(me,headers=br4)).status_code,401)
+                latest=await c.post(login,json={'username':'bruno','password':new_password})
+                self.assertEqual(latest.status_code,200,latest.text)
+                br5={'Cookie':latest.headers['set-cookie'].split(';',1)[0]}
+                for _ in range(2):
+                    self.assertEqual((await c.post(all_url,headers=br5,json={'currentPassword':'incorrect'})).status_code,401)
+                self.assertEqual((await c.post(all_url,headers=br5,json={'currentPassword':new_password})).status_code,429)
+                self.assertEqual((await c.get(me,headers=br5)).status_code,200)
+                # Manager self-service is separate from advisor authentication.
+                manager_change=await c.post('/api/v2/auth/manager-password',headers=bh,
+                    json={'currentPassword':password,'newPassword':'adminb-replacement-fixture-123'})
+                self.assertEqual(manager_change.status_code,200,manager_change.text)
+                self.assertEqual((await c.get('/api/v2/auth/manager-me',headers=bh)).status_code,401)
+                self.assertEqual((await c.get('/api/v2/auth/manager-me',headers=mh)).status_code,200)
+                with psycopg.connect(DSN) as owner:
+                    self.assertEqual(owner.execute("SELECT action FROM nexo.audit WHERE record_id='bruno' AND action LIKE 'self_%' ORDER BY id").fetchall(),
+                        [('self_password_change_v2',),('self_revoke_sessions_v2',)])
                 self.assertEqual((await c.post('/api/v2/auth/manager-logout',headers=mh)).status_code,200)
                 self.assertEqual((await c.get('/api/v2/auth/manager-me',headers=mh)).status_code,401)
                 with psycopg.connect(DSN) as owner:
@@ -436,6 +487,8 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                     runtime.execute('SET LOCAL ROLE nexo_crm_reader')
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege),runtime.transaction():
                         runtime.execute("SELECT * FROM nexo.agent_login_probe('ana')")
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege),runtime.transaction():
+                        runtime.execute("SELECT * FROM nexo.account_security_probe('invalid','advisor')")
                 with runtime.transaction():
                     runtime.execute('SET LOCAL ROLE nexo_market_public')
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege),runtime.transaction():

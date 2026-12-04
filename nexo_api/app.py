@@ -178,7 +178,34 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             except accounts.AccessError as exc: return error(exc.status,str(exc))
             except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
 
+        async def security_route(request,manager=False,change=False):
+            denied=auth_gate(request)
+            if denied is not None: return denied
+            if request.headers.get('Content-Type','').split(';')[0].strip().lower()!='application/json':
+                return error(415,'Formato no permitido')
+            if login_slots.locked(): return error(429,'Demasiadas solicitudes simultáneas')
+            async with login_slots:
+                try:
+                    raw=bytearray()
+                    async with asyncio.timeout(10):
+                        async for chunk in request.stream():
+                            if len(raw)+len(chunk)>4096: return error(413,'Solicitud demasiado grande')
+                            raw.extend(chunk)
+                    body=json.loads(raw)
+                    result=await run_in_threadpool(agent_auth.account_security,app.state.pg_pool,request.headers,body,manager=manager,change=change)
+                    return JSONResponse(result,headers={'Set-Cookie':agent_auth.cookie('')})
+                except (ValueError,UnicodeError): return error(400,'Datos inválidos')
+                except TimeoutError: return error(408,'Solicitud incompleta')
+                except accounts.AccessError as exc: return error(exc.status,str(exc))
+                except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
         if enable_agent_auth:
+            @app.post('/api/v2/auth/agent-password')
+            async def agent_password(request: Request):
+                return await security_route(request,change=True)
+            @app.post('/api/v2/auth/agent-logout-all')
+            async def agent_logout_all(request: Request):
+                return await security_route(request)
             @app.post('/api/v2/auth/agent-login')
             async def agent_login(request: Request):
                 return await login_route(request)
@@ -191,6 +218,12 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
 
         if enable_manager_auth:
             from . import manager_team
+            @app.post('/api/v2/auth/manager-password')
+            async def manager_password(request: Request):
+                return await security_route(request,manager=True,change=True)
+            @app.post('/api/v2/auth/manager-logout-all')
+            async def manager_logout_all(request: Request):
+                return await security_route(request,manager=True)
             @app.post('/api/v2/auth/manager-login')
             async def manager_login(request: Request):
                 return await login_route(request,True)

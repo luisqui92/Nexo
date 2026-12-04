@@ -16,7 +16,7 @@ def query(pool,sql,args):
             conn.execute('SET LOCAL ROLE nexo_authenticator')
             return conn.execute(sql,args).fetchone()
     except psycopg.Error as exc:
-        errors={'NX402':(402,'Cupo de suscripción alcanzado o plan restringido.'),'NX400':(400,'Datos inválidos'),'NX403':(403,'Acceso de gerencia requerido'),
+        errors={'NX401':(401,'Iniciá sesión nuevamente.'),'NX402':(402,'Cupo de suscripción alcanzado o plan restringido.'),'NX400':(400,'Datos inválidos'),'NX403':(403,'Acceso de gerencia requerido'),
                 'NX404':(404,'Registro no encontrado'),'NX409':(409,'La solicitud entra en conflicto con un registro existente.')}
         if exc.sqlstate in errors:
             status,message=errors[exc.sqlstate]
@@ -69,3 +69,28 @@ def logout(pool,headers,*,manager=False):
 
 def cookie(token):
     return f'{accounts.COOKIE}={token}; Path=/api/v2; HttpOnly; SameSite=Strict; Secure; Max-Age={SESSION_SECONDS if token else 0}'
+
+def account_security(pool,headers,body,*,manager=False,change=False):
+    expected={'currentPassword','newPassword'} if change else {'currentPassword'}
+    if not isinstance(body,dict) or set(body)!=expected:
+        raise ValueError('Datos inválidos')
+    current=body['currentPassword']
+    if not isinstance(current,str) or not 1<=len(current)<=256:
+        raise ValueError('Contraseña inválida')
+    if change:
+        new=body['newPassword']
+        if not isinstance(new,str) or not 10<=len(new)<=256 or new==current:
+            raise ValueError('La contraseña nueva debe ser distinta y tener al menos 10 caracteres')
+    role='admin' if manager else 'advisor'
+    token=token_digest(headers)
+    allowed,uid,digest,salt=query(pool,'SELECT * FROM nexo.account_security_probe(%s,%s)',(token,role))
+    if not allowed:
+        raise accounts.AccessError('Demasiados intentos. Volvé a intentar más tarde.',429)
+    valid_format=bool(isinstance(digest,str) and re.fullmatch(r'[0-9a-f]{64}',digest)
+                      and isinstance(salt,str) and re.fullmatch(r'[0-9a-f]{32}',salt))
+    calculated=accounts.password_hash(current,salt if valid_format else '00'*16)
+    if not valid_format or not hmac.compare_digest(calculated,digest):
+        raise accounts.AccessError('Contraseña actual incorrecta.',401)
+    new_digest,new_salt=accounts.password_values(new) if change else (None,None)
+    return query(pool,'SELECT nexo.account_security_commit(%s,%s,%s,%s,%s,%s,%s)',
+                 (token,role,uid,digest,salt,new_digest,new_salt))[0]
