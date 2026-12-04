@@ -20,13 +20,15 @@ from .pool import build_pool
 
 
 def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
-               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False, media_store=None, enable_agent_auth=False, enable_manager_auth=False):
+               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False, media_store=None, enable_agent_auth=False, enable_manager_auth=False, enable_marketplace=False):
     if (db_path is None) == (postgres_dsn is None):
         raise ValueError('Configure exactly one laboratory database')
     if (enable_agent_auth or enable_manager_auth) and postgres_dsn is None:
         raise ValueError('Agent authentication requires PostgreSQL laboratory')
     if enable_client_writes and postgres_dsn is None:
         raise ValueError('Client writes require PostgreSQL laboratory')
+    if enable_marketplace and not enable_client_writes:
+        raise ValueError('Marketplace requires PostgreSQL write laboratory')
     if media_store is not None and not enable_client_writes:
         raise ValueError('Media transfers require the PostgreSQL write laboratory')
     path = Path(db_path) if db_path is not None else None
@@ -327,6 +329,47 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         @app.get('/api/v2/crm/clients/{rid}/matches')
         def client_matches(rid: str,request: Request,limit: int=25,after: str='',mode: str='compatible'):
             return execute_preferences(request,rid,limit=limit,after=after,mode=mode)
+
+        if enable_marketplace:
+            from .marketplace import call as marketplace_call
+
+            def market(request,action,**kwargs):
+                if not basic_allowed(request): return error(401,'Acceso no autorizado')
+                pool=app.state.pg_pool
+                if pool is None: return error(503,'Datos temporalmente no disponibles')
+                try: return marketplace_call(pool,request.headers,action,**kwargs)
+                except accounts.AccessError as exc: return error(exc.status,str(exc))
+                except ValueError: return error(400,'Datos inválidos')
+                except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+            @app.get('/api/v2/marketplace/listings')
+            def public_listings(request: Request,limit: int=25,after: str='',city: str='',operation: str='',type: str='',currency: str=''):
+                filters={k:v for k,v in dict(city=city,operation=operation,type=type,currency=currency).items() if v}
+                return market(request,'catalog',limit=limit,after=after,filters=filters)
+
+            @app.get('/api/v2/marketplace/listings/{rid}')
+            def public_listing(rid: str,request: Request):
+                return market(request,'detail',rid=rid)
+
+            @app.post('/api/v2/marketplace/listings/{rid}/inquiries')
+            async def public_inquiry(rid: str,request: Request):
+                body=await mutation_body(request,max_bytes=8192)
+                if isinstance(body,JSONResponse): return body
+                return await run_in_threadpool(market,request,'inquiry',rid=rid,body=body,key=request.headers.get('Idempotency-Key'))
+
+            @app.get('/api/v2/marketplace/manage/properties/{rid}')
+            def manager_listing(rid: str,request: Request):
+                return market(request,'get',rid=rid)
+
+            @app.put('/api/v2/marketplace/manage/properties/{rid}')
+            async def save_listing(rid: str,request: Request):
+                body=await mutation_body(request)
+                if isinstance(body,JSONResponse): return body
+                return await run_in_threadpool(market,request,'save',rid=rid,body=body)
+
+            @app.get('/api/v2/marketplace/manage/inquiries')
+            def manager_inquiries(request: Request,limit: int=25,after: str=''):
+                return market(request,'inbox',limit=limit,after=after)
 
         @app.post('/api/v2/crm/clients')
         async def add_client(request: Request):

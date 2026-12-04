@@ -33,7 +33,8 @@ def main():
     uvicorn.run(create_app(path, postgres_dsn=dsn, basic_password=os.environ.get('APP_PASSWORD'),
                            enable_client_writes=os.environ.get('NEXO_LAB_CLIENT_WRITES') == '1',media_store=media_store,
                            enable_agent_auth=os.environ.get('NEXO_LAB_AGENT_AUTH') == '1',
-                           enable_manager_auth=os.environ.get('NEXO_LAB_MANAGER_AUTH') == '1'),
+                           enable_manager_auth=os.environ.get('NEXO_LAB_MANAGER_AUTH') == '1',
+                           enable_marketplace=os.environ.get('NEXO_LAB_MARKETPLACE') == '1'),
                 host='127.0.0.1', port=8081, proxy_headers=False, access_log=False)
 
 

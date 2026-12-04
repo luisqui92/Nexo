@@ -22,11 +22,11 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql','0028_marketplace.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
-            for uid,role,wid,kind in [('ana','advisor','a','agency'),('bruno','advisor','a','agency'),('admin','admin','a','agency'),('other','advisor','b','agency'),('solo','advisor','solo','independent')]:
+            for uid,role,wid,kind in [('ana','advisor','a','agency'),('bruno','advisor','a','agency'),('admin','admin','a','agency'),('other','advisor','b','agency'),('adminb','admin','b','agency'),('solo','advisor','solo','independent')]:
                 owner.execute("INSERT INTO nexo.users VALUES (%s,%s,%s,%s,%s,%s,1,'2026-10-01','','','','','',%s,%s,'0')",(uid,uid,uid,role,digest,salt,wid,kind))
             for rid,uid,wid in [('c1','ana','a'),('c2','bruno','a'),('c3','other','b')]:
                 owner.execute("INSERT INTO nexo.records VALUES (%s,'clients',%s,'2026-10-01',%s)",(rid,Jsonb({'id':rid,'advisorId':uid}),wid))
@@ -34,10 +34,10 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 owner.execute("INSERT INTO nexo.records(id,kind,body,updated,workspace_id) VALUES (%s,'properties',%s,'2026-10-01',%s)",
                     (rid,Jsonb({'id':rid,'title':rid,'advisorIds':[uid]}),wid))
             owner.execute("CREATE ROLE nexo_auth_test LOGIN PASSWORD 'ci-auth-only-password' NOSUPERUSER NOBYPASSRLS")
-            owner.execute('GRANT nexo_authenticator,nexo_client_writer TO nexo_auth_test')
+            owner.execute('GRANT nexo_authenticator,nexo_client_writer,nexo_market_public TO nexo_auth_test')
         try:
             dsn=make_conninfo(DSN,user='nexo_auth_test',password='ci-auth-only-password')
-            app=create_app(postgres_dsn=dsn,enable_agent_auth=True,enable_manager_auth=True,enable_client_writes=True,pool_max_size=2)
+            app=create_app(postgres_dsn=dsn,enable_agent_auth=True,enable_manager_auth=True,enable_client_writes=True,enable_marketplace=True,pool_max_size=2)
             login='/api/v2/auth/agent-login'
             async with app.router.lifespan_context(app),AsyncClient(transport=ASGITransport(app=app),base_url='http://localhost') as c:
                 for name in ('admin','solo','missing'):
@@ -173,6 +173,69 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 mh={'Cookie':manager.headers['set-cookie'].split(';',1)[0]}
                 self.assertEqual((await c.get('/api/v2/auth/manager-me',headers=mh)).json(),manager.json())
                 self.assertEqual((await c.get('/api/v2/auth/agent-me',headers=mh)).status_code,401)
+                market='/api/v2/marketplace'
+                catalog=market+'/listings'
+                manage=market+'/manage/properties/'
+                inbox=market+'/manage/inquiries'
+                with psycopg.connect(DSN) as owner:
+                    owner.execute("UPDATE nexo.records SET body=body||%s WHERE id='p1'",
+                        (Jsonb({'notes':'PRIVATE_NOTE','address':'PRIVATE_ADDRESS','ownerId':'c2','description':'PRIVATE_DESCRIPTION'}),))
+                    owner.execute("INSERT INTO nexo.publications(id,property_id,workspace_id,publisher_id,status,blocked,body,created,updated) VALUES('old','p7','a','admin','published',0,%s,'2026','2026')",
+                        (Jsonb({'title':'Old private snapshot','secret':'PRIVATE_LEGACY'}),))
+                self.assertEqual((await c.get(catalog)).json()['items'],[])
+                self.assertEqual((await c.get(catalog+'/old')).status_code,404)
+                self.assertEqual((await c.get(manage+'p1',headers=auth)).status_code,403)
+                self.assertEqual((await c.get(manage+'p3',headers=mh)).status_code,404)
+                listing={'propertyRevision':1,'revision':0,'publication':{'status':'published','city':'Cochabamba',
+                    'description':'Casa comercial','confirmPublication':True}}
+                self.assertEqual((await c.put(manage+'p1',headers=auth,json=listing)).status_code,403)
+                self.assertEqual((await c.put(manage+'p1',headers=mh,json={**listing,'publication':{**listing['publication'],'confirmPublication':False}})).status_code,409)
+                published=await c.put(manage+'p1',headers=mh,json=listing)
+                self.assertEqual(published.status_code,200,published.text)
+                pub=published.json()
+                pid=pub['id']
+                self.assertEqual(pub['revision'],1)
+                self.assertEqual((await c.put(manage+'p1',headers=mh,json=listing)).status_code,409)
+                public=await c.get(catalog+'/'+pid)
+                self.assertEqual(public.status_code,200,public.text)
+                self.assertEqual(public.json()['description'],'Casa comercial')
+                for secret in ('PRIVATE_NOTE','PRIVATE_ADDRESS','PRIVATE_DESCRIPTION','workspaceId','ownerId','advisorIds','propertyId'):
+                    self.assertNotIn(secret,public.text)
+                self.assertEqual([x['id'] for x in (await c.get(catalog+'?city=Cochabamba')).json()['items']],[pid])
+                self.assertEqual((await c.get(catalog+'?city=Otro')).json()['items'],[])
+                self.assertEqual((await c.patch('/api/v2/crm/properties/p1',headers=mh,json={'revision':1,'patch':{'price':250000}})).status_code,409)
+                lead={'name':'Interesado','phone':'+59170000000','message':'Solicito información','consent':True}
+                lh={'Idempotency-Key':'fixture-public-inquiry-0001'}
+                lead_url=catalog+'/'+pid+'/inquiries'
+                self.assertEqual((await c.post(lead_url,headers=lh,json={**lead,'consent':False})).status_code,400)
+                self.assertEqual((await c.post(lead_url,headers=lh,json=lead)).json(),{'ok':True})
+                self.assertEqual((await c.post(lead_url,headers=lh,json=lead)).json(),{'ok':True})
+                self.assertEqual((await c.post(lead_url,headers=lh,json={**lead,'message':'Otro'})).status_code,409)
+                self.assertEqual((await c.get(inbox,headers=auth)).status_code,403)
+                own=await c.get(inbox,headers=mh)
+                self.assertEqual(own.status_code,200,own.text)
+                self.assertEqual(len(own.json()['items']),1)
+                self.assertEqual(own.json()['items'][0]['contact']['phone'],lead['phone'])
+                other=await c.post(manager_login,json={'username':'adminb','password':password})
+                self.assertEqual(other.status_code,200,other.text)
+                bh={'Cookie':other.headers['set-cookie'].split(';',1)[0]}
+                self.assertEqual((await c.get(inbox,headers=bh)).json()['items'],[])
+                self.assertEqual((await c.get(manage+'p1',headers=bh)).status_code,404)
+                paused=await c.put(manage+'p1',headers=mh,json={'propertyRevision':1,'revision':1,'publication':{'status':'paused'}})
+                self.assertEqual(paused.status_code,200,paused.text)
+                self.assertEqual((await c.get(catalog+'/'+pid)).status_code,404)
+                self.assertEqual((await c.post(lead_url,headers=lh,json=lead)).status_code,404)
+                updated=await c.patch('/api/v2/crm/properties/p1',headers=mh,json={'revision':1,'patch':{'price':250000}})
+                self.assertEqual(updated.status_code,200,updated.text)
+                self.assertEqual(updated.json()['revision'],2)
+                self.assertEqual((await c.put(manage+'p1',headers=mh,json={**listing,'revision':2})).status_code,409)
+                republished=await c.put(manage+'p1',headers=mh,json={**listing,'propertyRevision':2,'revision':2})
+                self.assertEqual(republished.status_code,200,republished.text)
+                self.assertEqual((await c.get(catalog+'/'+pid)).json()['price'],250000)
+                with psycopg.connect(DSN) as owner:
+                    owner.execute("UPDATE nexo.publications SET blocked=1 WHERE id=%s",(pid,))
+                self.assertEqual((await c.get(catalog+'/'+pid)).status_code,404)
+                self.assertEqual((await c.put(manage+'p1',headers=mh,json={**listing,'propertyRevision':2,'revision':3})).status_code,409)
                 team='/api/v2/team/advisors'
                 self.assertEqual((await c.get(team,headers=auth)).status_code,403)
                 self.assertEqual((await c.get(team)).status_code,401)
@@ -237,6 +300,12 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege),runtime.transaction():
                         runtime.execute("SELECT * FROM nexo.agent_login_probe('ana')")
                 with runtime.transaction():
+                    runtime.execute('SET LOCAL ROLE nexo_market_public')
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege),runtime.transaction():
+                        runtime.execute('SELECT * FROM nexo.inquiries')
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege),runtime.transaction():
+                        runtime.execute('SELECT nexo.manager_inquiries(NULL,\'\',25)')
+                with runtime.transaction():
                     runtime.execute('SET LOCAL ROLE nexo_authenticator')
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege),runtime.transaction():
                         runtime.execute('SELECT * FROM nexo.users')
@@ -245,5 +314,6 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 owner.execute('DROP SCHEMA nexo CASCADE')
                 owner.execute('DROP ROLE nexo_auth_test')
                 owner.execute('DROP ROLE nexo_authenticator')
+                owner.execute('DROP ROLE nexo_market_public')
                 owner.execute('DROP ROLE nexo_client_writer')
                 owner.execute('DROP ROLE nexo_crm_reader')
