@@ -120,4 +120,5 @@ class ProviderIsolation(unittest.IsolatedAsyncioTestCase):
                 owner.execute('DROP ROLE nexo_visit_test')
                 owner.execute('DROP ROLE nexo_client_writer')
                 owner.execute('DROP ROLE nexo_authenticator')
+                owner.execute('DROP ROLE nexo_market_public')
                 owner.execute('DROP ROLE nexo_crm_reader')

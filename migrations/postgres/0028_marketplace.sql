@@ -130,7 +130,7 @@ BEGIN
  OR p_data IS NULL OR jsonb_typeof(p_data)<>'object' OR p_data-ARRAY['name','phone','message','consent']<>'{}'::jsonb
  OR p_data->'consent' IS DISTINCT FROM 'true'::jsonb
  OR jsonb_typeof(p_data->'name') IS DISTINCT FROM 'string' OR length(btrim(p_data->>'name')) NOT BETWEEN 1 AND 120
- OR jsonb_typeof(p_data->'phone') IS DISTINCT FROM 'string' OR p_data->>'phone' !~ '^\\+?[0-9]{7,15}$'
+ OR jsonb_typeof(p_data->'phone') IS DISTINCT FROM 'string' OR p_data->>'phone' !~ '^[+]?[0-9]{7,15}$'
  OR jsonb_typeof(p_data->'message') IS DISTINCT FROM 'string' OR length(p_data->>'message')>2000
  THEN RAISE EXCEPTION 'Invalid inquiry' USING ERRCODE='NX400'; END IF;
  -- Same lock order as publication writer: property before publication.

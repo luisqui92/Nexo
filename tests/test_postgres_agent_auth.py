@@ -208,6 +208,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 lh={'Idempotency-Key':'fixture-public-inquiry-0001'}
                 lead_url=catalog+'/'+pid+'/inquiries'
                 self.assertEqual((await c.post(lead_url,headers=lh,json={**lead,'consent':False})).status_code,400)
+                self.assertEqual((await c.post(lead_url,headers=lh,json={**lead,'phone':'++59170000000'})).status_code,400)
                 self.assertEqual((await c.post(lead_url,headers=lh,json=lead)).json(),{'ok':True})
                 self.assertEqual((await c.post(lead_url,headers=lh,json=lead)).json(),{'ok':True})
                 self.assertEqual((await c.post(lead_url,headers=lh,json={**lead,'message':'Otro'})).status_code,409)
