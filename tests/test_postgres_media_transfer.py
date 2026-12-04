@@ -80,19 +80,6 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                     url,fid=await reserve('qa-transfer-key-0001')
                     self.assertEqual((await put(url,'x')).status_code,404)
                     self.assertEqual((await put(url,'v')).status_code,404)
-                    self.assertEqual((await http.get(url+'/content',headers=auth('u'))).status_code,404)
-                    self.assertEqual((await http.get(url+'/content',headers=auth('v'))).content,data)
-                    self.assertEqual((await http.get(url2+'/content',headers=auth('v'))).status_code,404)
-                    self.assertEqual((await http.get(url3+'/content',headers=auth('v'))).status_code,404)
-                    with psycopg.connect(DSN) as owner:
-                        object_key=owner.execute('SELECT object_key FROM nexo.media_uploads WHERE id=%s',(fid,)).fetchone()[0]
-                    object_path=Path(folder)/object_key
-                    object_path.write_bytes(b'x'*len(data))
-                    corrupt=await http.get(url+'/content',headers=auth('v'))
-                    self.assertEqual(corrupt.status_code,503)
-                    self.assertNotEqual(corrupt.content,b'x'*len(data))
-                    object_path.write_bytes(data)
-                    self.assertEqual((await http.get(url+'/content',headers=auth('v'))).content,data)
                     self.assertEqual((await put(url,'m')).status_code,404)
                     self.assertEqual((await put(url,mime='text/html')).status_code,415)
                     self.assertEqual((await put(url,extra={'Origin':'https://example.invalid'})).status_code,403)
@@ -134,6 +121,19 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await http.get(url,headers=auth('u'))).status_code,404)
                     self.assertEqual((await http.get(url,headers=auth('v'))).json()['status'],'verified')
                     self.assertEqual((await put(url,'v')).status_code,404)
+                    self.assertEqual((await http.get(url+'/content',headers=auth('u'))).status_code,404)
+                    self.assertEqual((await http.get(url+'/content',headers=auth('v'))).content,data)
+                    self.assertEqual((await http.get(url2+'/content',headers=auth('v'))).status_code,404)
+                    self.assertEqual((await http.get(url3+'/content',headers=auth('v'))).status_code,404)
+                    with psycopg.connect(DSN) as owner:
+                        object_key=owner.execute('SELECT object_key FROM nexo.media_uploads WHERE id=%s',(fid,)).fetchone()[0]
+                    object_path=Path(folder)/object_key
+                    object_path.write_bytes(b'x'*len(data))
+                    corrupt=await http.get(url+'/content',headers=auth('v'))
+                    self.assertEqual(corrupt.status_code,503)
+                    self.assertNotEqual(corrupt.content,b'x'*len(data))
+                    object_path.write_bytes(data)
+                    self.assertEqual((await http.get(url+'/content',headers=auth('v'))).content,data)
                 with psycopg.connect(DSN) as owner:
                     rows=owner.execute('SELECT id,object_key,status FROM nexo.media_uploads').fetchall()
                     entries={row[0]:row[1:] for row in rows}
