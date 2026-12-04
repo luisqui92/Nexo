@@ -16,7 +16,7 @@ android {
         coreV2 {
             dimension 'backend'
             applicationIdSuffix '.corev2'
-            versionNameSuffix '-corev2-commercial'
+            versionNameSuffix '-corev2-documents'
         }
     }
     compileOptions {

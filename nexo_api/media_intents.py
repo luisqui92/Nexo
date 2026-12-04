@@ -5,13 +5,17 @@ from .postgres import DatabaseUnavailable
 from .visit_write import ID
 
 
-def media_request(pool,headers,*,rid=None,key=None,payload=None,upload_id=None,cancel=False):
+def media_request(pool,headers,*,rid=None,key=None,payload=None,upload_id=None,cancel=False,list_page=None):
     import psycopg
     from psycopg_pool import PoolTimeout,PoolClosed,TooManyRequests
     token=accounts.token_from(headers)
     if not token or len(token)>256:
         raise accounts.AccessError('Iniciá sesión para abrir tu panel.',401)
-    if upload_id is not None:
+    if list_page is not None:
+        after,limit=list_page
+        if not isinstance(rid,str) or not ID.fullmatch(rid) or not isinstance(after,str) or (after and not ID.fullmatch(after)) or type(limit) is not int or not 1<=limit<=100:
+            raise ValueError('Página inválida')
+    elif upload_id is not None:
         if not ID.fullmatch(upload_id):
             raise accounts.AccessError('Archivo no encontrado',404)
     else:
@@ -36,6 +40,9 @@ def media_request(pool,headers,*,rid=None,key=None,payload=None,upload_id=None,c
         with pool.connection() as conn,conn.transaction():
             conn.execute("SET LOCAL statement_timeout = '5s'")
             conn.execute('SET LOCAL ROLE nexo_client_writer')
+            if list_page is not None:
+                row=conn.execute('SELECT nexo.list_verified_media(%s,%s,%s,%s)',(accounts.token_hash(token),rid,after,limit)).fetchone()
+                return row[0],200
             if upload_id is not None:
                 row=conn.execute('SELECT nexo.read_media(%s,%s,%s)',(accounts.token_hash(token),upload_id,cancel)).fetchone()
                 return row[0],200

@@ -30,6 +30,14 @@ public final class CoreV2Activity extends Activity {
     private JSONObject pendingCreate;
     private String pendingKey="";
     private JSONObject pendingVisit;
+    private static final int PICK_DOCUMENT=71;
+    private String pickingRecord="",pickingOwner="";
+    private PendingDocument pendingDocument;
+    private static final class PendingDocument{
+        final String record,owner,key=java.util.UUID.randomUUID().toString(),mime,filename;
+        final android.net.Uri uri;byte[] bytes;
+        PendingDocument(String record,String owner,android.net.Uri uri,String mime,String filename){this.record=record;this.owner=owner;this.uri=uri;this.mime=mime;this.filename=filename;}
+    }
     private String pendingVisitKey="";
     private final java.util.Map<String,JSONObject> commercialPending=new java.util.HashMap<>();
     private final java.util.Map<String,String> commercialKeys=new java.util.HashMap<>();
@@ -131,7 +139,7 @@ public final class CoreV2Activity extends Activity {
         status.setText(message==null?"No se pudo consultar Core v2. Revisá la conexión y el servidor de prueba.":message);
     }
     private void login(){
-        profile=null;recheck=false;pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";commercialPending.clear();commercialKeys.clear();
+        profile=null;recheck=false;pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";commercialPending.clear();commercialKeys.clear();pendingDocument=null;pickingRecord="";pickingOwner="";
         frame("Tu cartera","Laboratorio Core v2 · clientes y visitas.",false);
         EditText name=field("Usuario",false),pass=field("Contraseña",true);
         action("Iniciar sesión",true,()->{
@@ -149,7 +157,10 @@ public final class CoreV2Activity extends Activity {
         task("Consultando…",()->api.page(kind,cursor),r->{
             JSONArray records=r.getJSONArray("items");
             frame(LABELS[index],profile.optString("name")+" · Consulta de cartera",true);
-            if(kind.equals("clients"))action(pendingCreate==null?"Registrar cliente":"Revisar alta pendiente",true,()->clientForm(null,cursor));
+            if(kind.equals("clients")){
+                action(pendingCreate==null?"Registrar cliente":"Revisar alta pendiente",true,()->clientForm(null,cursor));
+                if(pendingDocument!=null)action("Revisar adjunto pendiente",false,()->documents(pendingDocument.record,"",cursor,true));
+            }
             if(kind.equals("visits"))action(pendingVisit==null?"Registrar visita":"Revisar visita pendiente",true,()->beginVisit(cursor));
             if(kind.equals("events")||kind.equals("operations"))action(commercialPending.containsKey(kind)?"Revisar registro pendiente":kind.equals("events")?"Agendar actividad":"Nueva oportunidad",true,()->beginCommercial(kind,cursor));
             if(records.length()==0)body.addView(text("No hay expedientes asignados en esta página.",15,MUTED,false));
@@ -208,6 +219,7 @@ public final class CoreV2Activity extends Activity {
             if(val.isEmpty())continue;
             body.addView(text(f[1],13,MUTED,true));gap(body,5);body.addView(text(val,16,INK,false));gap(body,17);
         }
+        if(kind.equals("clients")||kind.equals("properties"))action("Documentos y fotografías",false,()->documents(record.optString("id"),"",cursor,kind.equals("clients")));
         if(kind.equals("visits")&&record.optJSONObject("sheet")!=null){String summary=record.optJSONObject("sheet").optString("summary","");if(!summary.isEmpty()){body.addView(text("Hoja de visita",13,MUTED,true));body.addView(text(summary,16,INK,false));gap(body,14);}}
         action("Volver a la cartera",false,()->load(cursor));
         action("Cerrar sesión",false,this::logout);
@@ -273,6 +285,9 @@ public final class CoreV2Activity extends Activity {
                 }
             }catch(JSONException e){error("Revisá los datos del expediente.");}
         });
+        if(edit)action("Documentos y fotografías",false,()->new AlertDialog.Builder(this).setTitle("Abrir adjuntos")
+            .setMessage("Los cambios de contacto que no hayas guardado se descartarán.").setNegativeButton("Cancelar",null)
+            .setPositiveButton("Abrir",(d,w)->documents(id,"",cursor,true)).show());
         if(edit)action("Recargar versión del servidor",false,()->new AlertDialog.Builder(this)
             .setTitle("Recargar expediente").setMessage("Se descartarán los cambios que todavía no guardaste.")
             .setNegativeButton("Cancelar",null).setPositiveButton("Recargar",(d,w)->openClient(id,cursor)).show());
@@ -519,11 +534,92 @@ public final class CoreV2Activity extends Activity {
             commercialPending.remove(kind);commercialKeys.remove(kind);detail(kind,saved.getJSONObject("item"),cursor);
         });
     }
+    private String owner(){
+        return profile==null?"":profile.optString("workspaceId")+"/"+profile.optString("id");
+    }
+    private void documents(String record,String after,String cursor,boolean writable){
+        frame("Documentos y fotografías","Archivos verificados del expediente",true);
+        action("Volver a la cartera",false,()->load(cursor));
+        task("Consultando adjuntos…",()->api.documents(record,after),r->{
+            frame("Documentos y fotografías","Archivos verificados del expediente",true);
+            if(writable){
+                if(pendingDocument!=null&&record.equals(pendingDocument.record)&&owner().equals(pendingDocument.owner)){
+                    body.addView(text("Pendiente: "+pendingDocument.filename,15,INK,true));
+                    action("Enviar o reintentar adjunto",true,()->sendDocument(cursor));
+                    action("Descartar selección",false,()->new AlertDialog.Builder(this).setTitle("Descartar referencia")
+                        .setMessage("El archivo podría estar guardado. Revisá el listado antes de volver a adjuntarlo.")
+                        .setNegativeButton("Conservar",null).setPositiveButton("Descartar",(d,w)->{pendingDocument=null;documents(record,"",cursor,true);}).show());
+                }else if(pendingDocument==null)action("Adjuntar foto o PDF",true,()->chooseDocument(record));
+                else body.addView(text("Hay un adjunto pendiente en otro expediente. Revisalo desde Clientes.",13,MUTED,false));
+            }
+            JSONArray items=r.getJSONArray("items");
+            if(items.length()==0)body.addView(text("Sin archivos verificados en esta página.",14,MUTED,false));
+            for(int i=0;i<items.length();i++){
+                JSONObject f=items.getJSONObject(i);
+                body.addView(text(f.optString("filename"),16,INK,true));
+                body.addView(text(f.optString("mime")+" · Verificado",13,MUTED,false));gap(body,12);rule();
+            }
+            if(!r.isNull("nextCursor"))action("Ver más archivos",true,()->documents(record,r.optString("nextCursor"),cursor,writable));
+            if(!after.isEmpty())action("Primera página",false,()->documents(record,"",cursor,writable));
+            action("Actualizar",false,()->documents(record,after,cursor,writable));
+            action("Volver a la cartera",false,()->load(cursor));
+        });
+    }
+    private void chooseDocument(String record){
+        if(profile==null||pendingDocument!=null||!CoreV2Api.validId(record))return;
+        pickingRecord=record;pickingOwner=owner();
+        android.content.Intent intent=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);intent.setType("*/*");
+        intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES,new String[]{"application/pdf","image/jpeg","image/png","image/webp"});
+        intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(intent,PICK_DOCUMENT);}catch(Exception e){pickingRecord="";pickingOwner="";error("No se pudo abrir el selector.");}
+    }
+    @Override protected void onActivityResult(int code,int result,android.content.Intent data){
+        super.onActivityResult(code,result,data);
+        if(code!=PICK_DOCUMENT)return;
+        String record=pickingRecord,expected=pickingOwner;pickingRecord="";pickingOwner="";
+        if(result!=RESULT_OK||data==null||data.getData()==null||profile==null||!owner().equals(expected)||!CoreV2Api.validId(record)||pendingDocument!=null)return;
+        android.net.Uri uri=data.getData();
+        if(!"content".equals(uri.getScheme())){error("Seleccioná un archivo desde Android.");return;}
+        String mime=getContentResolver().getType(uri);
+        if(!CoreV2Api.documentMime(mime)){error("Formato no admitido.");return;}
+        // Generated name avoids unsafe or misleading provider-supplied paths.
+        String ext="application/pdf".equals(mime)?".pdf":"image/jpeg".equals(mime)?".jpg":"image/png".equals(mime)?".png":".webp";
+        String filename="adjunto-"+java.util.UUID.randomUUID().toString()+ext;
+        pendingDocument=new PendingDocument(record,expected,uri,mime,filename);
+        // onStart may refresh the list after returning from Android's picker;
+        // the pending reference remains available in Clientes.
+        if(foreground&&!busy&&!recheck)documents(record,"","",true);
+    }
+    private void sendDocument(String cursor){
+        PendingDocument pending=pendingDocument;
+        if(pending==null||!owner().equals(pending.owner))return;
+        new AlertDialog.Builder(this).setTitle("Enviar archivo privado")
+            .setMessage("Confirmá que tenés autorización para incorporar el archivo al expediente y compartirlo con gerencia.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Enviar",(d,w)->{
+                task("Verificando y enviando archivo…",()->{
+                    if(pending.bytes==null){
+                        java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream();
+                        try(java.io.InputStream input=getContentResolver().openInputStream(pending.uri)){
+                            if(input==null)throw new java.io.IOException("Archivo no disponible");
+                            byte[] buffer=new byte[16384];int n;
+                            while((n=input.read(buffer))!=-1){
+                                if(out.size()+n>CoreV2Api.MAX_DOCUMENT)throw new CoreV2Api.Failure(400,"El archivo supera 10 MiB.");
+                                out.write(buffer,0,n);
+                            }
+                        }
+                        if(out.size()==0)throw new CoreV2Api.Failure(400,"El archivo está vacío.");
+                        pending.bytes=out.toByteArray();
+                    }
+                    return api.uploadDocument(pending.record,pending.filename,pending.mime,pending.bytes,pending.key);
+                },saved->{pendingDocument=null;documents(pending.record,"",cursor,true);});
+            }).show();
+    }
     private void logout(){
         if(busy)return;
-        if(pendingCreate!=null||pendingVisit!=null||!commercialPending.isEmpty()){new AlertDialog.Builder(this).setTitle("Registro sin confirmar")
+        if(pendingCreate!=null||pendingVisit!=null||!commercialPending.isEmpty()||pendingDocument!=null){new AlertDialog.Builder(this).setTitle("Registro sin confirmar")
             .setMessage("Si cerrás sesión perderás las referencias de reintento. Los registros podrían estar guardados. Revisá la cartera y las visitas antes de repetirlos.")
-            .setNegativeButton("Conservar sesión",null).setPositiveButton("Cerrar sesión",(d,w)->{pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";commercialPending.clear();commercialKeys.clear();logout();}).show();return;}
+            .setNegativeButton("Conservar sesión",null).setPositiveButton("Cerrar sesión",(d,w)->{pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";commercialPending.clear();commercialKeys.clear();pendingDocument=null;logout();}).show();return;}
         // Hide information immediately. A network failure cannot keep data visible.
         profile=null;recheck=false;frame("Cerrando sesión","Eliminando el acceso local.",false);
         busy=true;

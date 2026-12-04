@@ -524,6 +524,10 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             except DatabaseUnavailable:
                 return error(503,'Datos temporalmente no disponibles')
 
+        @app.get('/api/v2/media/records/{rid}/uploads')
+        def list_media(rid: str,request: Request,after: str='',limit: int=25):
+            return execute_media(request,rid=rid,list_page=(after,limit))
+
         @app.post('/api/v2/media/records/{rid}/uploads')
         async def reserve_media(rid: str,request: Request):
             body=await mutation_body(request)

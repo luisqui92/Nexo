@@ -77,7 +77,11 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                         return root+'/uploads/'+response.json()['id'],response.json()['id']
                     async def put(url,uid='u',payload=data,mime='application/pdf',extra=None):
                         return await http.put(url+'/content',headers={**auth(uid),'Content-Type':mime,**(extra or {})},content=payload)
+                    listing=root+'/records/c/uploads'
+                    self.assertEqual((await http.get(listing,headers=auth('u'))).json()['items'],[])
+                    self.assertEqual((await http.get(listing,headers=auth('v'))).status_code,404)
                     url,fid=await reserve('qa-transfer-key-0001')
+                    self.assertEqual((await http.get(listing,headers=auth('u'))).json()['items'],[])
                     self.assertEqual((await put(url,'x')).status_code,404)
                     self.assertEqual((await put(url,'v')).status_code,404)
                     self.assertEqual((await put(url,'m')).status_code,404)
@@ -92,6 +96,10 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.status_code,200,result.text)
                     self.assertEqual(result.json()['status'],'verified')
                     self.assertIsNotNone(result.json()['verifiedAt'])
+                    page=(await http.get(listing+'?limit=1',headers=auth('u'))).json()
+                    self.assertEqual(page['items'],[result.json()])
+                    self.assertEqual(page['nextCursor'],fid)
+                    self.assertEqual((await http.get(listing+'?after='+fid,headers=auth('u'))).json()['items'],[])
                     self.assertNotIn('objectKey',result.json())
                     downloaded=await http.get(url+'/content',headers=auth('u'))
                     self.assertEqual(downloaded.status_code,200,downloaded.text)
@@ -119,6 +127,8 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                     transfer=await http.post('/api/v2/crm/clients/c/assignment',headers=auth('m'),json={'revision':2,'advisorId':'v'})
                     self.assertEqual(transfer.status_code,200,transfer.text)
                     self.assertEqual((await http.get(url,headers=auth('u'))).status_code,404)
+                    self.assertEqual((await http.get(listing,headers=auth('u'))).status_code,404)
+                    self.assertEqual([x['id'] for x in (await http.get(listing,headers=auth('v'))).json()['items']],[fid])
                     self.assertEqual((await http.get(url,headers=auth('v'))).json()['status'],'verified')
                     self.assertEqual((await put(url,'v')).status_code,404)
                     self.assertEqual((await http.get(url+'/content',headers=auth('u'))).status_code,404)

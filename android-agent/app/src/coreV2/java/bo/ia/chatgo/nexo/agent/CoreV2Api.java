@@ -134,6 +134,78 @@ final class CoreV2Api {
         commercialKind(kind);if(!validId(id)||revision<1)throw new IOException("Revisión inválida");
         verify();return checkedClient(request("PATCH","crm/"+kind+"/"+id,new JSONObject().put("revision",revision).put("patch",patch)),id);
     }
+    static final int MAX_DOCUMENT=10*1024*1024;
+    JSONObject documents(String record,String after)throws Exception{
+        if(!validId(record)||after==null||(!after.isEmpty()&&!validId(after)))throw new IOException("Consulta inválida");
+        verify();
+        JSONObject result=request("GET","media/records/"+record+"/uploads?limit=25"+(after.isEmpty()?"":"&after="+after),null);
+        JSONArray items=result.getJSONArray("items");String last=after;
+        if(result.getInt("limit")!=25||items.length()>25||!result.has("nextCursor"))throw new IOException("Página inválida");
+        for(int i=0;i<items.length();i++){
+            JSONObject row=items.getJSONObject(i);String id=row.optString("id");
+            if(!validId(id)||id.compareTo(last)<=0||!record.equals(row.optString("recordId"))||!"verified".equals(row.optString("status")))
+                throw new IOException("Adjunto inválido");
+            last=id;
+        }
+        if(!result.isNull("nextCursor")&&(items.length()!=25||!last.equals(result.optString("nextCursor"))))throw new IOException("Cursor inválido");
+        return result;
+    }
+    static String checksum(byte[] bytes)throws Exception{
+        byte[] digest=java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+        StringBuilder out=new StringBuilder(64);
+        for(byte b:digest)out.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        return out.toString();
+    }
+    static boolean documentMime(String mime){
+        return Arrays.asList("application/pdf","image/jpeg","image/png","image/webp").contains(mime);
+    }
+    private JSONObject checkedMedia(JSONObject result,String record,JSONObject metadata,String expected)throws Exception{
+        String id=result.optString("id");
+        if(!validId(id)||(!expected.isEmpty()&&!expected.equals(id))||!record.equals(result.optString("recordId"))||
+           !metadata.getString("filename").equals(result.optString("filename"))||
+           !metadata.getString("mime").equals(result.optString("mime"))||
+           metadata.getLong("sizeBytes")!=result.getLong("sizeBytes")||
+           !metadata.getString("sha256").equals(result.optString("sha256")))throw new IOException("Reserva inválida");
+        return result;
+    }
+    JSONObject uploadDocument(String record,String filename,String mime,byte[] bytes,String key)throws Exception{
+        if(!validId(record)||!documentMime(mime)||bytes.length<1||bytes.length>MAX_DOCUMENT||
+           key==null||!key.matches("[A-Za-z0-9_-]{16,128}"))throw new IOException("Archivo inválido");
+        verify();
+        JSONObject metadata=new JSONObject().put("filename",filename).put("mime",mime)
+            .put("sizeBytes",bytes.length).put("sha256",checksum(bytes));
+        JSONObject reservation=checkedMedia(request("POST","media/records/"+record+"/uploads",metadata,key),record,metadata,"");
+        String id=reservation.getString("id"),state=reservation.optString("status");
+        if("verified".equals(state))return reservation;
+        if(!"pending".equals(state))throw new Failure(409,"La reserva venció o fue cancelada. Revisá los adjuntos antes de iniciar otra.");
+        JSONObject saved=checkedMedia(rawUpload(id,mime,bytes),record,metadata,id);
+        if(!"verified".equals(saved.optString("status")))throw new IOException("Carga no verificada");
+        return saved;
+    }
+    private JSONObject rawUpload(String id,String mime,byte[] bytes)throws Exception{
+        HttpsURLConnection c=(HttpsURLConnection)new URL(BASE+PREFIX+"media/uploads/"+id+"/content").openConnection();
+        c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(180000);
+        c.setRequestMethod("PUT");c.setRequestProperty("Accept","application/json");
+        c.setRequestProperty("Cache-Control","no-store");c.setUseCaches(false);c.setRequestProperty("Cookie",cookie);
+        try{
+            c.setDoOutput(true);c.setRequestProperty("Content-Type",mime);c.setFixedLengthStreamingMode(bytes.length);
+            try(OutputStream out=c.getOutputStream()){out.write(bytes);}
+            int code=c.getResponseCode();
+            if(code==401){clear();throw new Failure(401,"Sesión no válida.");}
+            if(code==404||code==403)throw new Failure(code,"Acceso al archivo no disponible.");
+            if(code==409)throw new Failure(409,"La reserva venció o el expediente cambió. Revisá los adjuntos.");
+            if(code==429)throw new Failure(429,"Demasiadas cargas. Reintentá la misma solicitud.");
+            if(code!=200)throw new Failure(code,"No se confirmó la carga. Reintentá la misma solicitud.");
+            String type=c.getContentType();
+            if(type==null||!"application/json".equalsIgnoreCase(type.split(";",2)[0].trim()))throw new IOException("Respuesta inválida");
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            try(InputStream in=c.getInputStream()){
+                byte[] buffer=new byte[8192];int n;
+                while((n=in.read(buffer))!=-1){if(out.size()+n>65536)throw new IOException("Respuesta demasiado grande");out.write(buffer,0,n);}
+            }
+            return new JSONObject(out.toString("UTF-8"));
+        }finally{c.disconnect();}
+    }
     private JSONObject request(String method,String path,JSONObject body)throws Exception{
         return request(method,path,body,null);
     }
