@@ -4,7 +4,7 @@ from .postgres import DatabaseUnavailable
 from .visit_write import ID
 
 
-def storage_request(pool,headers,upload_id,*,measured=None):
+def storage_request(pool,headers,upload_id,*,measured=None,download=False):
     import psycopg
     from psycopg_pool import PoolTimeout,PoolClosed,TooManyRequests
     token=accounts.token_from(headers)
@@ -16,6 +16,9 @@ def storage_request(pool,headers,upload_id,*,measured=None):
         with pool.connection() as conn,conn.transaction():
             conn.execute("SET LOCAL statement_timeout = '5s'")
             conn.execute('SET LOCAL ROLE nexo_client_writer')
+            if download:
+                row=conn.execute('SELECT * FROM nexo.media_read_target(%s,%s)',(accounts.token_hash(token),upload_id)).fetchone()
+                return dict(zip(('key','size','sha256','mime','filename'),row))
             if measured is None:
                 row=conn.execute('SELECT * FROM nexo.media_write_target(%s,%s)',
                     (accounts.token_hash(token),upload_id)).fetchone()

@@ -491,8 +491,11 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             import asyncio
             import tempfile
             from .media_transfer import storage_request
-            from .object_store import IntegrityError
+            from .object_store import IntegrityError,CHUNK
+            from starlette.responses import StreamingResponse
+            from urllib.parse import quote
             upload_slots=asyncio.Semaphore(2)
+            download_slots=asyncio.Semaphore(2)
 
             @app.put('/api/v2/media/uploads/{upload_id}/content')
             async def upload_content(upload_id: str,request: Request):
@@ -535,5 +538,64 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                         return error(408,'Carga interrumpida')
                     except (OSError,DatabaseUnavailable):
                         return error(503,'Almacenamiento temporalmente no disponible')
+
+            class PrivateDownload(StreamingResponse):
+                def __init__(self,source,headers):
+                    self.source=source
+                    async def chunks():
+                        while True:
+                            chunk=await run_in_threadpool(source.read,CHUNK)
+                            if not chunk:
+                                break
+                            yield chunk
+                    super().__init__(chunks(),media_type='application/octet-stream',headers=headers)
+
+                async def __call__(self,scope,receive,send):
+                    try:
+                        await super().__call__(scope,receive,send)
+                    finally:
+                        self.source.close()
+                        download_slots.release()
+
+            @app.get('/api/v2/media/uploads/{upload_id}/content')
+            async def download_content(upload_id: str,request: Request):
+                if not basic_allowed(request):
+                    return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+                if download_slots.locked():
+                    return error(429,'Demasiadas descargas simultáneas')
+                await download_slots.acquire()
+                source=None
+                handed_off=False
+                try:
+                    pool=app.state.pg_pool
+                    if pool is None:
+                        return error(503,'Datos temporalmente no disponibles')
+                    target=await run_in_threadpool(storage_request,pool,request.headers,upload_id,download=True)
+                    source=tempfile.TemporaryFile()
+                    measured=await run_in_threadpool(media_store.read_verified,target['key'],source,target['size'],target['sha256'])
+                    if measured!=(target['size'],target['sha256']):
+                        raise IntegrityError('Stored object integrity mismatch')
+                    # Do not send any bytes before checking current permission again.
+                    current=await run_in_threadpool(storage_request,pool,request.headers,upload_id,download=True)
+                    if current!=target:
+                        return error(409,'El archivo cambió')
+                    await run_in_threadpool(source.seek,0)
+                    response=PrivateDownload(source,{
+                        'Content-Length':str(target['size']),
+                        'Content-Disposition':"attachment; filename=\"archivo\"; filename*=UTF-8''"+quote(target['filename'],safe=''),
+                        'Content-Security-Policy':"default-src 'none'; sandbox",
+                        'X-Content-Type-Options':'nosniff','Cache-Control':'no-store',
+                        'Accept-Ranges':'none'})
+                    handed_off=True
+                    return response
+                except accounts.AccessError as exc:
+                    return error(exc.status,str(exc))
+                except (IntegrityError,OSError,DatabaseUnavailable):
+                    return error(503,'Archivo temporalmente no disponible')
+                finally:
+                    if not handed_off:
+                        if source is not None:
+                            source.close()
+                        download_slots.release()
 
     return app

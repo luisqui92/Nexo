@@ -53,6 +53,31 @@ class S3ObjectStore:
                 raise OSError('Object storage unavailable') from None
         return measured
 
+    def read_verified(self,key,output,expected_size,expected_hash):
+        from botocore.exceptions import BotoCoreError,ClientError
+        if not isinstance(key,str) or not KEY.fullmatch(key):
+            raise ValueError('Invalid object key')
+        if type(expected_size) is not int or not 1<=expected_size<=MAX_BYTES:
+            raise ValueError('Invalid object size')
+        if not isinstance(expected_hash,str) or not re.fullmatch(r'[0-9a-f]{64}',expected_hash):
+            raise ValueError('Invalid object hash')
+        checksum=base64.b64encode(bytes.fromhex(expected_hash)).decode('ascii')
+        try:
+            response=self.client.get_object(Bucket=self.bucket,Key=key,
+                ExpectedBucketOwner=self.owner,ChecksumMode='ENABLED')
+            body=response['Body']
+            try:
+                if (response.get('ContentLength')!=expected_size
+                    or response.get('ChecksumSHA256')!=checksum
+                    or response.get('ChecksumType') not in (None,'FULL_OBJECT')
+                    or response.get('ServerSideEncryption')!='AES256'):
+                    raise IntegrityError('Stored object integrity mismatch')
+                return LocalObjectStore._measure(body,expected_size,expected_hash,output)
+            finally:
+                body.close()
+        except (ClientError,BotoCoreError) as exc:
+            raise OSError('Object storage unavailable') from None
+
 
 def build_s3_store(bucket,owner,region):
     """Dedicated AWS credential chain, no custom endpoints or SDK retries."""

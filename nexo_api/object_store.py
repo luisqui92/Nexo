@@ -76,3 +76,11 @@ class LocalObjectStore:
         finally:
             if temp is not None:
                 temp.unlink(missing_ok=True)
+
+    def read_verified(self,key,output,expected_size,expected_hash):
+        if type(expected_size) is not int or not 1<=expected_size<=MAX_BYTES:
+            raise ValueError('Invalid object size')
+        if not isinstance(expected_hash,str) or not re.fullmatch(r'[0-9a-f]{64}',expected_hash):
+            raise ValueError('Invalid object hash')
+        with self._path(key).open('rb') as source:
+            return self._measure(source,expected_size,expected_hash,output)

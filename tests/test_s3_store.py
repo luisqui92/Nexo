@@ -68,3 +68,26 @@ class S3Store(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.put_verified('../outside',io.BytesIO(DATA),len(DATA),HASH)
         self.stub.assert_no_pending_responses()
+
+    def test_download_integrity(self):
+        from botocore.response import StreamingBody
+        for body,ok in [(DATA,True),(b'x'*len(DATA),False)]:
+            response={**self.valid,'Body':StreamingBody(io.BytesIO(body),len(body))}
+            self.stub.add_response('get_object',response,self.head)
+            output=io.BytesIO()
+            if ok:
+                self.assertEqual(self.store.read_verified(KEY,output,len(DATA),HASH),(len(DATA),HASH))
+                self.assertEqual(output.getvalue(),DATA)
+            else:
+                with self.assertRaises(IntegrityError):
+                    self.store.read_verified(KEY,output,len(DATA),HASH)
+        self.stub.assert_no_pending_responses()
+
+    def test_download_missing_checksum(self):
+        from botocore.response import StreamingBody
+        raw=io.BytesIO(DATA)
+        self.stub.add_response('get_object',{'ContentLength':len(DATA),'Body':StreamingBody(raw,len(DATA))},self.head)
+        with self.assertRaises(IntegrityError):
+            self.store.read_verified(KEY,io.BytesIO(),len(DATA),HASH)
+        self.assertTrue(raw.closed)
+        self.stub.assert_no_pending_responses()
