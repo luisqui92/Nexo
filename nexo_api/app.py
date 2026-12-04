@@ -363,6 +363,33 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         def actionable_inbox(request: Request,limit: int=25,after: str=''):
             return dashboard(request,limit=limit,after=after)
 
+        # Social inbox is manual capture only, not a public webhook or transport.
+        if enable_manager_auth:
+            from . import social
+            def social_call(request,fn,*args):
+                denied=auth_gate(request)
+                if denied is not None: return denied
+                try: return fn(app.state.pg_pool,request.headers,*args)
+                except accounts.AccessError as exc: return error(exc.status,str(exc))
+                except ValueError: return error(400,'Datos inválidos')
+                except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+            @app.get('/api/v2/social/inbox')
+            def social_page(request: Request,after: str='',limit: int=25,status: str='pending'):
+                return social_call(request,social.page,after,limit,status)
+
+            @app.post('/api/v2/social/inbox')
+            async def social_capture(request: Request):
+                body=await mutation_body(request)
+                if isinstance(body,JSONResponse): return body
+                return await run_in_threadpool(social_call,request,social.capture,body)
+
+            @app.post('/api/v2/social/inbox/{rid}/handled')
+            async def social_handle(rid: str,request: Request):
+                body=await mutation_body(request)
+                if isinstance(body,JSONResponse): return body
+                return await run_in_threadpool(social_call,request,social.handle,rid,body)
+
         from .client_preferences import preference_record,matching_page
 
         def execute_preferences(request,rid,payload=None,**kwargs):
