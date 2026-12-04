@@ -36,3 +36,8 @@ def request_allowed(headers, method):
     # Browser mutations must use the canonical HTTPS origin. CLI tools have no Origin.
     origin = headers.get('Origin')
     return method == 'GET' or not origin or origin == 'https://' + expected
+
+
+def closed_pilot():
+    """Opt-in restriction for the public HTTPS pilot; local demo unchanged."""
+    return enabled() and os.environ.get('NEXO_CLOSED_PILOT') == '1'

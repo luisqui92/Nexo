@@ -79,3 +79,23 @@ La aplicación usa SQLite y un servidor Python sencillo, con dos trabajos de tra
 Para actualizar el portal y los espacios independientes, seguí la sección
 **Mapas y despliegue** de [PORTAL-PUBLICO.md](../PORTAL-PUBLICO.md). Conservá el
 respaldo previo y recargá Caddy después de actualizar su configuración.
+
+## Piloto cerrado y comprobación previa al APK
+
+Compose activa NEXO_CLOSED_PILOT=1: altas solo desde gerencia, sin registro
+público ni escrituras públicas del marketplace o webhooks. Las páginas de
+consulta pública siguen disponibles. No publicar propiedades privadas durante
+el piloto. Crear dos agentes, asignar un cliente distinto a cada uno, y desde
+una terminal con Python 3 ejecutar:
+
+```sh
+python3 deploy/check_pilot.py
+```
+
+El script requiere HTTPS válido en app.chatgo.ia.bo, pide credenciales de
+gerencia y dos agentes sin imprimirlas, y verifica permisos. No consume
+OpenAI. Después hacer la prueba de audio real consentido en dos Android
+y comprobar hoja desde gerencia. No usar datos reales sensibles hasta
+validación. Confirmar créditos AWS elegibles y saldo de API por separado
+antes de crear infraestructura. No desplegar nexo_api v2 como si estuviera
+integrado con la interfaz actual.

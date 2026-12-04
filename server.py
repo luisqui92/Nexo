@@ -351,12 +351,16 @@ class Handler(BaseHTTPRequestHandler):
         if not deployment.request_allowed(self.headers, method):
             return self.reply(403, {'error': 'Usá el dominio HTTPS de Nexo.'})
         if self.path.split('?')[0] in ('/webhooks/whatsapp','/webhooks/vapi'):
+            if deployment.closed_pilot():
+                return self.reply(403,{'error':'Integraciones externas desactivadas durante el piloto.'})
             return self.webhook(method)
         if not self.authorized():
             self.send_response(401); self.send_header('WWW-Authenticate','Basic realm="Nexo"'); self.end_headers(); return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
+        if deployment.closed_pilot() and method!='GET' and path.startswith('/api/public/'):
+            return self.reply(403,{'error':'El piloto de Nexo es por invitación. Contactá a gerencia.'})
         try:
             if path.startswith('/api') and method != 'GET':
                 origin = self.headers.get('Origin')

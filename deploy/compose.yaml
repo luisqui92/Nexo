@@ -9,6 +9,7 @@ services:
       HOST: 0.0.0.0
       PORT: "8080"
       NEXO_DEPLOYMENT: "1"
+      NEXO_CLOSED_PILOT: ${NEXO_CLOSED_PILOT:-1}
       NEXO_HTTPS: "1"
       NEXO_DOMAIN: ${NEXO_DOMAIN:?Configurá NEXO_DOMAIN en deploy/.env}
       NEXO_DATA_DIR: /app/data

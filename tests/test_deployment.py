@@ -70,6 +70,19 @@ class DeploymentSecurity(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'presentación'):
                 deployment.validate_startup('0.0.0.0', True)
 
+    def test_closed_pilot_blocks_public_mutations_and_webhooks(self):
+        with patch.dict('os.environ', {'NEXO_CLOSED_PILOT':'1'}):
+            for path in ('/api/public/register','/api/public/listings/example/inquiries',
+                         '/api/public/listings/example/report','/webhooks/whatsapp','/webhooks/vapi'):
+                result=flows.request('POST',path,{},cookie='',host='app.chatgo.ia.bo')
+                self.assertEqual(result['status'],403,path)
+            self.assertEqual(flows.request('GET','/api/auth/me',cookie='',host='app.chatgo.ia.bo')['status'],200)
+            self.assertEqual(flows.request('GET','/healthz',cookie='')['status'],200)
+        with patch.dict('os.environ', {'NEXO_CLOSED_PILOT':'1','NEXO_DEPLOYMENT':'0'}):
+            self.assertFalse(deployment.closed_pilot())
+        with patch.dict('os.environ', {'NEXO_CLOSED_PILOT':'0'}):
+            self.assertFalse(deployment.closed_pilot())
+
     def test_existing_local_external_password_guard_is_preserved(self):
         with patch.dict('os.environ', {'NEXO_DEPLOYMENT': '0', 'APP_PASSWORD': ''}):
             deployment.validate_startup('127.0.0.1', False)
