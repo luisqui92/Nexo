@@ -19,8 +19,19 @@ def main():
             raise SystemExit('Instalá requirements-postgres-migration.txt.') from None
     if os.environ.get('NEXO_DEPLOYMENT') == '1':
         raise SystemExit('El servicio experimental no admite despliegue público.')
+    media_store=None
+    if os.environ.get('NEXO_LAB_S3_ENABLE') == '1':
+        if not dsn or os.environ.get('NEXO_LAB_CLIENT_WRITES') != '1':
+            raise SystemExit('S3 requiere PostgreSQL de laboratorio y escrituras habilitadas.')
+        try:
+            from .s3_store import build_s3_store
+            media_store=build_s3_store(os.environ.get('NEXO_LAB_S3_BUCKET'),
+                                       os.environ.get('NEXO_LAB_S3_OWNER'),
+                                       os.environ.get('NEXO_LAB_S3_REGION'))
+        except Exception:
+            raise SystemExit('Configuración S3 de laboratorio inválida; revisar SDK, rol y bucket.') from None
     uvicorn.run(create_app(path, postgres_dsn=dsn, basic_password=os.environ.get('APP_PASSWORD'),
-                           enable_client_writes=os.environ.get('NEXO_LAB_CLIENT_WRITES') == '1'),
+                           enable_client_writes=os.environ.get('NEXO_LAB_CLIENT_WRITES') == '1',media_store=media_store),
                 host='127.0.0.1', port=8081, proxy_headers=False, access_log=False)
 
 
