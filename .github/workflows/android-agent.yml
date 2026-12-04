@@ -42,6 +42,14 @@ jobs:
       - name: Build pilot APK and lint
         working-directory: android-agent
         run: gradle --no-daemon :app:assembleLegacyDebug :app:assembleCoreV2Debug :app:lintLegacyDebug :app:lintCoreV2Debug
+      - name: Preserve Android lint diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Nexo-Android-lint-reports
+          path: android-agent/app/build/reports/lint-results-*
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Verify signature and generate checksum
         run: |
           mkdir -p dist-android
@@ -52,7 +60,14 @@ jobs:
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging dist-corev2/Nexo-Agente-CoreV2-prueba.apk > /tmp/corev2-badging
           grep -F "package: name='bo.ia.chatgo.nexo.agent.corev2'" /tmp/corev2-badging
           grep -F 'CoreV2Activity' /tmp/corev2-badging
-          ! grep -F 'android.permission.RECORD_AUDIO' /tmp/corev2-badging
+          if grep -F 'android.permission.RECORD_AUDIO' /tmp/corev2-badging; then
+            echo 'Core v2 must not request microphone permission' >&2
+            exit 1
+          fi
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging dist-android/Nexo-Agente-piloto.apk > /tmp/legacy-badging
+          grep -F "package: name='bo.ia.chatgo.nexo.agent'" /tmp/legacy-badging
+          grep -F "launchable-activity: name='bo.ia.chatgo.nexo.agent.MainActivity'" /tmp/legacy-badging
+          grep -F 'android.permission.RECORD_AUDIO' /tmp/legacy-badging
           (cd dist-corev2 && sha256sum Nexo-Agente-CoreV2-prueba.apk > SHA256SUMS.txt)
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist-android/Nexo-Agente-piloto.apk
           cd dist-android
