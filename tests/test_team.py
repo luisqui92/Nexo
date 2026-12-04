@@ -177,6 +177,20 @@ class TeamAccess(unittest.TestCase):
         self.assertEqual(request('PATCH',endpoint,{'status':'Completada'},cookie=self.ca)['status'],200)
         self.assertEqual(request('GET',endpoint)['data']['status'],'Completada')
 
+    def test_agent_opportunity_scope(self):
+        body={'clientId':self.client['id'],'propertyId':self.property['id'],'stage':'Contacto','currency':'BOB','value':250000,'notes':'Coordinar visita'}
+        operation=self.create('operations',body,self.ca)
+        self.assertEqual(operation['advisorId'],self.a['id'])
+        endpoint='/api/operations/'+operation['id']
+        self.assertEqual(request('GET',endpoint,cookie=self.cb)['status'],404)
+        self.assertEqual(request('PATCH',endpoint,{'stage':'Oferta'},cookie=self.cb)['status'],404)
+        self.assertEqual(request('POST','/api/operations',{**body,'propertyId':self.private['id']},cookie=self.ca)['status'],404)
+        self.assertEqual(request('PATCH',endpoint,{'advisorId':self.b['id']},cookie=self.ca)['status'],403)
+        self.assertEqual(request('PATCH',endpoint,{'stage':'Oferta','value':240000},cookie=self.ca)['status'],200)
+        self.assertEqual(request('GET',endpoint)['data']['stage'],'Oferta')
+        self.assertEqual(request('PATCH',endpoint,{'stage':'Cierre'},cookie=self.ca)['status'],200)
+        self.assertEqual(request('GET','/api/properties/'+self.property['id'])['data']['status'],'Disponible')
+
     def test_visit_confirmation_and_transfer_preserve_authorship(self):
         v=self.visit()
         self.assertEqual(v['advisor'],'Ana Asesora');self.assertEqual(v['recordedById'],self.a['id'])

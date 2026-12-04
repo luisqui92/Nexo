@@ -212,6 +212,8 @@ public final class MainActivity extends Activity {
             for(int i=0;i<rows("events").length();i++){JSONObject e=rows("events").optJSONObject(i);
                 if(e!=null&&"Pendiente".equals(e.optString("status"))){row(e.optString("title"),e.optString("date").replace("T"," · "),()->eventForm(e));count++;}}
             if(count==0)content.addView(text("No tenés actividades pendientes.",14,MUTED,false));
+            section("Seguimiento comercial");
+            action(content,"Mis oportunidades",false,()->operations("")); 
             section("Continuar visitas");int drafts=0;
             for(int i=0;i<rows("visits").length();i++){JSONObject v=rows("visits").optJSONObject(i);
                 if(v!=null&&"Borrador".equals(v.optString("status"))){row(name("clients",v.optString("clientId"),"name"),v.optString("date"),()->openVisit(v));drafts++;}}
@@ -359,13 +361,88 @@ public final class MainActivity extends Activity {
         });
         action(content,"Cancelar",false,this::agenda);
     }
+    private void operations(String clientId){
+        page="Hoy";frame(true,"Oportunidades",clientId.isEmpty()?"Tu seguimiento comercial":name("clients",clientId,"name"));
+        action(content,"Registrar oportunidad",true,()->operationForm(new JSONObject(),clientId));
+        action(content,"Actualizar",false,()->job("Actualizando…",()->request("GET","/api/state",null),fresh->{state=fresh;operations(clientId);}));
+        JSONArray records=rows("operations");
+        for(String stage:new String[]{"Contacto","Visita","Oferta","Negociación","Cierre","Descartada"}){
+            boolean found=false;
+            for(int i=0;i<records.length();i++){
+                JSONObject r=records.optJSONObject(i);if(r==null||!stage.equals(r.optString("stage"))||(!clientId.isEmpty()&&!clientId.equals(r.optString("clientId"))))continue;
+                if(!found){section(stage);found=true;}
+                String customer=name("clients",r.optString("clientId"),"name"),property=name("properties",r.optString("propertyId"),"title");
+                String amount=value(r,"value");
+                row(customer,property+(amount.isEmpty()?"":" · "+value(r,"currency")+" "+amount),()->operationForm(r,clientId));
+            }
+        }
+        if(records.length()==0)content.addView(text("Todavía no hay oportunidades registradas.",14,MUTED,false));
+        action(content,"Volver",false,()->show(clientId.isEmpty()?"Hoy":"Clientes"));
+    }
+    private void operationForm(JSONObject record,String filterClient){
+        String id=record.optString("id");boolean edit=!id.isEmpty();
+        if(rows("clients").length()==0||rows("properties").length()==0){notice("Necesitás un cliente y un inmueble asignados.");return;}
+        page="Hoy";frame(true,edit?"Revisar oportunidad":"Nueva oportunidad","Registrá el avance y el próximo paso.");
+        List<String> clientIds=new ArrayList<>(),propertyIds=new ArrayList<>();
+        Spinner customer=optionalRecord("Cliente","clients","name",edit?value(record,"clientId"):filterClient,clientIds);
+        Spinner property=optionalRecord("Inmueble","properties","title",value(record,"propertyId"),propertyIds);
+        String[] stages={"Contacto","Visita","Oferta","Negociación","Cierre","Descartada"},currencies={"USD","BOB"};
+        Spinner stage=select("Etapa comercial",stages,value(record,"stage"));
+        Spinner currency=select("Moneda",currencies,value(record,"currency"));
+        EditText amount=field(content,"Valor de la operación",value(record,"value"),false,false);
+        amount.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText notes=field(content,"Contexto y próximo paso",value(record,"notes"),false,true);
+        action(content,"Guardar oportunidad",true,()->{
+            String cid=clientIds.get(customer.getSelectedItemPosition()),pid=propertyIds.get(property.getSelectedItemPosition());
+            String nextStage=stages[stage.getSelectedItemPosition()],money=currencies[currency.getSelectedItemPosition()];
+            String raw=amount.getText().toString().trim(),note=notes.getText().toString().trim();
+            if(cid.isEmpty()||pid.isEmpty()||note.length()>4000){notice("Seleccioná cliente e inmueble y revisá las notas.");return;}
+            try{
+                Object total=raw.isEmpty()?JSONObject.NULL:Double.valueOf(raw);
+                if(total instanceof Double&&(!Double.isFinite((Double)total)||(Double)total<0||(Double)total>1e12)){notice("Revisá el valor de la operación.");return;}
+                JSONObject body=obj("clientId",cid,"propertyId",pid,"stage",nextStage,"currency",money,"value",total,"notes",note);
+                Runnable save=()->job("Guardando oportunidad…",()->request(edit?"PATCH":"POST",edit?"/api/operations/"+enc(id):"/api/operations",body),
+                    saved->job("Actualizando…",()->request("GET","/api/state",null),fresh->{state=fresh;operations(filterClient);}));
+                if(nextStage.equals("Cierre")||nextStage.equals("Descartada")){
+                    new AlertDialog.Builder(this).setTitle("Confirmar etapa").setMessage("Se registrará "+nextStage+". Esto no cambia la disponibilidad del inmueble ni genera facturación.")
+                        .setNegativeButton("Revisar",null).setPositiveButton("Confirmar",(d,w)->save.run()).show();
+                }else save.run();
+            }catch(NumberFormatException|JSONException e){notice("Revisá el valor de la operación.");}
+        });
+        action(content,"Cancelar",false,()->operations(filterClient));
+    }
+    private void matches(JSONObject customer){
+        String cid=customer.optString("id");
+        job("Buscando inmuebles compatibles…",()->request("GET","/api/matches/"+enc(cid),null),result->{
+            page="Clientes";frame(true,"Inmuebles compatibles",customer.optString("name"));
+            JSONArray items=result.optJSONArray("matches");
+            if(items==null||items.length()==0)content.addView(text("No encontramos inmuebles disponibles en tu cartera.",14,MUTED,false));
+            else for(int i=0;i<items.length();i++){
+                JSONObject item=items.optJSONObject(i);if(item==null)continue;
+                JSONObject property=item.optJSONObject("property");if(property==null)continue;
+                String id=property.optString("id");
+                // Render only records present in the current authorized portfolio.
+                JSONObject own=find("properties",id);if(own.optString("id").isEmpty())continue;
+                row(own.optString("title"),value(own,"zone")+" · "+value(own,"currency")+" "+value(own,"price"),()->detail(own,"properties"));
+                JSONArray reasons=item.optJSONArray("reasons"),missing=item.optJSONArray("missing");
+                if(reasons!=null&&reasons.length()>0)content.addView(text(lines(item,"reasons"),13,GREEN,false));
+                if(missing!=null&&missing.length()>0)content.addView(text(lines(item,"missing"),13,MUTED,false));
+                space(content,12);
+            }
+            action(content,"Volver al cliente",false,()->detail(customer,"clients"));
+        });
+    }
     private void detail(JSONObject r,String key){
         frame(true,r.optString(key.equals("clients")?"name":"title"),key.equals("clients")?"Ficha del cliente":"Ficha del inmueble");
         for(String[] f:key.equals("clients")?new String[][]{{"role","Tipo"},{"phone","Teléfono"},{"email","Correo"},{"budget","Presupuesto"},{"zones","Zonas"},{"needs","Necesidades"},{"notes","Notas"}}:
             new String[][]{{"zone","Zona"},{"address","Dirección"},{"operation","Operación"},{"price","Precio"},{"currency","Moneda"},{"area","Superficie"},{"bedrooms","Dormitorios"},{"status","Estado"},{"description","Descripción"}}){
             String val=r.optString(f[0],"");if(!val.isEmpty()&&!val.equals("null"))row(f[1],val,null);
         }
-        space(content,16);if(key.equals("clients"))action(content,"Editar expediente",true,()->clientForm(r));
+        space(content,16);if(key.equals("clients")){
+            action(content,"Editar expediente",true,()->clientForm(r));
+            action(content,"Oportunidades del cliente",false,()->operations(r.optString("id")));
+            action(content,"Buscar inmuebles compatibles",false,()->matches(r));
+        }
         action(content,"Volver",false,()->show(page));
     }
     private Spinner choices(String key,String label,String field){
