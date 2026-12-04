@@ -305,6 +305,29 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 return error(400, 'Datos inválidos')
             return await run_in_threadpool(execute_client,request,rid,body['patch'],body['revision'])
 
+        from .client_preferences import preference_record,matching_page
+
+        def execute_preferences(request,rid,payload=None,**kwargs):
+            if not basic_allowed(request): return error(401,'Acceso no autorizado')
+            pool=app.state.pg_pool
+            if pool is None: return error(503,'Datos temporalmente no disponibles')
+            try:
+                if payload is not None: return preference_record(pool,request.headers,rid,payload)
+                return matching_page(pool,request.headers,rid,**kwargs)
+            except accounts.AccessError as exc: return error(exc.status,str(exc))
+            except ValueError: return error(400,'Datos inválidos')
+            except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+        @app.patch('/api/v2/crm/clients/{rid}/preferences')
+        async def update_preferences(rid: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse): return body
+            return await run_in_threadpool(execute_preferences,request,rid,body)
+
+        @app.get('/api/v2/crm/clients/{rid}/matches')
+        def client_matches(rid: str,request: Request,limit: int=25,after: str='',mode: str='compatible'):
+            return execute_preferences(request,rid,limit=limit,after=after,mode=mode)
+
         @app.post('/api/v2/crm/clients')
         async def add_client(request: Request):
             if not basic_allowed(request):

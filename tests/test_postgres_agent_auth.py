@@ -22,7 +22,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
@@ -79,6 +79,45 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await c.patch(detail,headers=auth,json={'revision':2,'patch':{'advisorId':'bruno'}})).status_code,400)
                 self.assertEqual((await c.patch(url+'/c2',headers=auth,json={'revision':1,'patch':{'name':'Ajeno'}})).status_code,404)
                 self.assertEqual((await c.get(detail,headers=auth)).json(),changed.json())
+                preferences=detail+'/preferences'
+                patch={'intent':'Venta','propertyType':'Casa','budget':300000,'currency':'BOB',
+                       'bedrooms':2,'zones':['Centro',' Centro '],'needs':['Ascensor']}
+                pref=await c.patch(preferences,headers=auth,json={'revision':2,'patch':patch})
+                self.assertEqual(pref.status_code,200,pref.text)
+                self.assertEqual(pref.json()['revision'],3)
+                self.assertEqual(pref.json()['item']['zones'],['Centro'])
+                self.assertEqual(pref.json()['item']['advisorId'],'ana')
+                self.assertEqual((await c.patch(preferences,headers=auth,json={'revision':2,'patch':patch})).status_code,409)
+                for bad in ({'budget':True},{'bedrooms':1.5},{'currency':'USD'},{'advisorId':'bruno'},{'zones':[{}]}):
+                    self.assertEqual((await c.patch(preferences,headers=auth,json={'revision':3,'patch':bad})).status_code,400,bad)
+                self.assertEqual((await c.patch(url+'/c2/preferences',headers=auth,json={'revision':1,'patch':patch})).status_code,404)
+                with psycopg.connect(DSN) as owner:
+                    common={'status':'Disponible','operation':'Venta','type':'Casa','zone':'centro','currency':'BOB','price':200000,'bedrooms':3}
+                    for pid in ('p1','p2','p3'):
+                        owner.execute("UPDATE nexo.records SET body=body||%s WHERE id=%s",(Jsonb(common),pid))
+                    for pid,changes in [('p4',{'price':None}),('p5',{'currency':'USD'}),('p6',{'status':'Vendido'}),('p7',{})]:
+                        record={**common,**changes,'id':pid,'title':pid,'advisorIds':['ana']}
+                        owner.execute("INSERT INTO nexo.records(id,kind,body,updated,workspace_id) VALUES (%s,'properties',%s,'2026-10-01','a')",(pid,Jsonb(record)))
+                matches=detail+'/matches'
+                first=await c.get(matches+'?limit=1',headers=auth)
+                self.assertEqual(first.status_code,200,first.text)
+                result=first.json()
+                self.assertEqual([x['property']['id'] for x in result['items']],['p1'])
+                self.assertTrue(result['items'][0]['compatible'])
+                self.assertEqual(result['unassessedPreferences'],['Ascensor'])
+                self.assertEqual(result['clientRevision'],3)
+                self.assertEqual(result['nextCursor'],'p1')
+                tail=await c.get(matches+'?limit=1&after=p1',headers=auth)
+                self.assertEqual([x['property']['id'] for x in tail.json()['items']],['p7'])
+                self.assertIsNone(tail.json()['nextCursor'])
+                overview=await c.get(matches+'?mode=all',headers=auth)
+                self.assertEqual(overview.status_code,200,overview.text)
+                candidates={x['property']['id']:x for x in overview.json()['items']}
+                self.assertEqual(set(candidates),{'p1','p4','p5','p7'})
+                self.assertEqual(candidates['p4']['unknown'],['Presupuesto en la misma moneda'])
+                self.assertEqual(candidates['p5']['missing'],['Presupuesto en la misma moneda'])
+                self.assertEqual((await c.get(url+'/c2/matches',headers=auth)).status_code,404)
+                self.assertEqual((await c.get(matches+'?mode=invalid',headers=auth)).status_code,400)
                 visits='/api/v2/crm/visits'
                 visit_payload={'clientId':item['id'],'propertyId':'p1','date':'2026-12-04T10:30','transcript':'Notas de la visita'}
                 visit_headers={**auth,'Idempotency-Key':'native-visit-fixture-001'}
