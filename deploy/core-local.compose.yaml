@@ -1,0 +1,20 @@
+name: nexo-core-local
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nexo_local
+      POSTGRES_USER: nexo_local_owner
+      POSTGRES_PASSWORD: ${NEXO_LOCAL_OWNER_PASSWORD:?Run scripts/local_core.py setup}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - core_local_pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nexo_local_owner -d nexo_local"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+volumes:
+  core_local_pg:
