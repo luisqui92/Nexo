@@ -32,6 +32,8 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                 owner.execute('INSERT INTO nexo.sessions VALUES (%s,%s,%s)',(accounts.token_hash('token-'+uid),uid,int(time.time())+600))
             for rid,kind,body,wid in [
                 ('c','clients',{'id':'c','advisorId':'u'},'a'),
+                ('visit-a','visits',{'id':'visit-a','advisorId':'u','clientId':'c','propertyId':'p','status':'Borrador'},'a'),
+                ('visit-b','visits',{'id':'visit-b','advisorId':'u','clientId':'c','propertyId':'p','status':'Borrador'},'a'),
                 ('p','properties',{'id':'p','advisorIds':['u']},'a'),
                 ('q','properties',{'id':'q','advisorIds':['v']},'a'),
                 ('foreign','properties',{'id':'foreign','advisorIds':['x']},'b')]:
@@ -124,6 +126,35 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                     cancelled=await http.post(url3+'/cancel',headers=auth('u'),json={})
                     self.assertEqual(cancelled.json()['status'],'cancelled')
                     self.assertEqual((await put(url3)).status_code,409)
+                    visit='/api/v2/crm/visits/visit-a'
+                    audio=b'\x00\x00\x00\x18ftypM4A '+b'fixture'
+                    metadata={'filename':'grabacion.m4a','mime':'audio/mp4','sizeBytes':len(audio),'sha256':hashlib.sha256(audio).hexdigest()}
+                    reserve_audio=root+'/records/visit-a/uploads'
+                    audio_headers={**auth('u'),'Idempotency-Key':'qa-audio-visit-0001'}
+                    self.assertEqual((await http.post(reserve_audio,headers=audio_headers,json=metadata)).status_code,409)
+                    self.assertEqual((await http.post(visit+'/recording-consent',headers=auth('v'),json={'revision':1,'consent':True})).status_code,404)
+                    self.assertEqual((await http.post(visit+'/recording-consent',headers=auth('u'),json={'revision':1,'consent':False})).status_code,400)
+                    consent=await http.post(visit+'/recording-consent',headers=auth('u'),json={'revision':1,'consent':True})
+                    self.assertEqual(consent.status_code,200,consent.text)
+                    self.assertEqual(consent.json()['revision'],2)
+                    self.assertEqual(consent.json()['item']['recordingConsentById'],'u')
+                    reservation=await http.post(reserve_audio,headers=audio_headers,json=metadata)
+                    self.assertEqual(reservation.status_code,201,reservation.text)
+                    aid=reservation.json()['id'];audio_url=root+'/uploads/'+aid
+                    link_body={'revision':2,'uploadId':aid}
+                    self.assertEqual((await http.post(visit+'/audio',headers=auth('u'),json=link_body)).status_code,409)
+                    uploaded=await put(audio_url,payload=audio,mime='audio/mp4')
+                    self.assertEqual(uploaded.status_code,200,uploaded.text)
+                    self.assertEqual((await http.post('/api/v2/crm/visits/visit-b/audio',headers=auth('u'),json=link_body)).status_code,404)
+                    self.assertEqual((await http.post(visit+'/audio',headers=auth('v'),json=link_body)).status_code,404)
+                    self.assertEqual((await http.post(visit+'/audio',headers=auth('u'),json={**link_body,'revision':1})).status_code,409)
+                    linked=await http.post(visit+'/audio',headers=auth('u'),json=link_body)
+                    self.assertEqual(linked.status_code,200,linked.text)
+                    self.assertEqual(linked.json()['item']['audioId'],aid)
+                    self.assertEqual(linked.json()['revision'],3)
+                    self.assertEqual((await http.post(visit+'/audio',headers=auth('u'),json=link_body)).json(),linked.json())
+                    self.assertEqual((await http.post(reserve_audio,headers={**audio_headers,'Idempotency-Key':'qa-audio-visit-0002'},json=metadata)).status_code,409)
+                    self.assertEqual((await http.patch(visit,headers=auth('u'),json={'revision':3,'patch':{'transcript':'Overwrite'}})).status_code,409)
                     transfer=await http.post('/api/v2/crm/clients/c/assignment',headers=auth('m'),json={'revision':2,'advisorId':'v'})
                     self.assertEqual(transfer.status_code,200,transfer.text)
                     self.assertEqual((await http.get(url,headers=auth('u'))).status_code,404)

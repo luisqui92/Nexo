@@ -444,6 +444,28 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 return body
             return await run_in_threadpool(execute_visit,request,rid,None,body)
 
+        from .recording import recording_request
+
+        async def recording_change(rid,request,link=False):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse): return body
+            pool=app.state.pg_pool
+            if pool is None: return error(503,'Datos temporalmente no disponibles')
+            try: return await run_in_threadpool(recording_request,pool,request.headers,rid,body,link=link)
+            except accounts.AccessError as exc: return error(exc.status,str(exc))
+            except ValueError: return error(400,'Datos inválidos')
+            except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+        @app.post('/api/v2/crm/visits/{rid}/recording-consent')
+        async def recording_consent(rid: str,request: Request):
+            return await recording_change(rid,request)
+
+        @app.post('/api/v2/crm/visits/{rid}/audio')
+        async def link_audio(rid: str,request: Request):
+            return await recording_change(rid,request,True)
+
         @app.post('/api/v2/crm/visits/{rid}/confirm')
         async def confirm_visit_route(rid: str,request: Request):
             if not basic_allowed(request):
