@@ -37,9 +37,22 @@ def counts(conn):
     return {name:conn.execute(sql.SQL('SELECT count(*) FROM {}.{}').format(sql.Identifier('nexo'),sql.Identifier(name))).fetchone()[0] for (name,) in names}
 
 def run_pg(args,dsn,**kwargs):
-    # Pass conninfo through the child environment, never command-line arguments or logs.
-    env={**os.environ,'PGDATABASE':dsn}
+    # libpq's PGDATABASE is a database name, not an arbitrary conninfo string.
+    # Resolve explicit connection parameters without exposing credentials in argv.
+    from psycopg.conninfo import conninfo_to_dict
+    keys={
+        'host':'PGHOST','hostaddr':'PGHOSTADDR','port':'PGPORT','user':'PGUSER',
+        'password':'PGPASSWORD','dbname':'PGDATABASE','sslmode':'PGSSLMODE',
+        'connect_timeout':'PGCONNECT_TIMEOUT','sslrootcert':'PGSSLROOTCERT',
+        'sslcert':'PGSSLCERT','sslkey':'PGSSLKEY','passfile':'PGPASSFILE',
+        'service':'PGSERVICE','sslpassword':'PGSSLPASSWORD',
+    }
+    values=conninfo_to_dict(dsn)
+    if set(values)-set(keys):
+        raise ValueError('Parámetros de mantenimiento no compatibles.')
+    env={**os.environ}
     env.pop('PGOPTIONS',None)
+    env.update({keys[k]:str(v) for k,v in values.items()})
     return subprocess.run(args,env=env,check=True,timeout=900,stderr=subprocess.DEVNULL,**kwargs)
 
 def create_backup(dsn,parent):
@@ -105,10 +118,10 @@ def restore_drill(dsn,folder):
             target=make_conninfo(dsn,dbname=name)
             # pg_restore generates SQL; psql applies it atomically to the NEW database.
             # The temporary SQL copy stays in the private backup directory, never logged.
-            with tempfile.TemporaryFile(dir=archive.parent) as stream:
-                run_pg(['pg_restore','--exit-on-error','--no-owner','--file=-',str(archive)],target,stdout=stream)
+            with archive.open('rb') as source, tempfile.TemporaryFile(dir=archive.parent) as stream:
+                run_pg(['pg_restore','--exit-on-error','--no-owner','--file=-'],target,stdin=source,stdout=stream)
                 stream.seek(0)
-                run_pg(['psql','--no-psqlrc','--single-transaction','--set=ON_ERROR_STOP=1','--quiet'],target,stdin=stream,stdout=subprocess.DEVNULL)
+                run_pg(['psql','--no-psqlrc','--single-transaction','--set=ON_ERROR_STOP=1','--quiet','--file=-'],target,stdin=stream,stdout=subprocess.DEVNULL)
             with psycopg.connect(target) as restored:
                 if restored.execute('SELECT current_database()').fetchone()[0]!=name:
                     raise ValueError('Destino de restauración inesperado.')
