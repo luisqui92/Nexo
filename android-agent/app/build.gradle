@@ -10,6 +10,15 @@ android {
         versionCode 1
         versionName '0.1.0-pilot'
     }
+    flavorDimensions 'backend'
+    productFlavors {
+        legacy { dimension 'backend' }
+        coreV2 {
+            dimension 'backend'
+            applicationIdSuffix '.corev2'
+            versionNameSuffix '-corev2-readonly'
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

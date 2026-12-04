@@ -41,11 +41,19 @@ jobs:
           sdkmanager --sdk_root="$ANDROID_HOME" "platforms;android-35" "build-tools;35.0.0"
       - name: Build pilot APK and lint
         working-directory: android-agent
-        run: gradle --no-daemon :app:assembleDebug :app:lintDebug
+        run: gradle --no-daemon :app:assembleLegacyDebug :app:assembleCoreV2Debug :app:lintLegacyDebug :app:lintCoreV2Debug
       - name: Verify signature and generate checksum
         run: |
           mkdir -p dist-android
-          cp android-agent/app/build/outputs/apk/debug/app-debug.apk dist-android/Nexo-Agente-piloto.apk
+          cp android-agent/app/build/outputs/apk/legacy/debug/app-legacy-debug.apk dist-android/Nexo-Agente-piloto.apk
+          mkdir -p dist-corev2
+          cp android-agent/app/build/outputs/apk/coreV2/debug/app-coreV2-debug.apk dist-corev2/Nexo-Agente-CoreV2-prueba.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist-corev2/Nexo-Agente-CoreV2-prueba.apk
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging dist-corev2/Nexo-Agente-CoreV2-prueba.apk > /tmp/corev2-badging
+          grep -F "package: name='bo.ia.chatgo.nexo.agent.corev2'" /tmp/corev2-badging
+          grep -F 'CoreV2Activity' /tmp/corev2-badging
+          ! grep -F 'android.permission.RECORD_AUDIO' /tmp/corev2-badging
+          (cd dist-corev2 && sha256sum Nexo-Agente-CoreV2-prueba.apk > SHA256SUMS.txt)
           "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose dist-android/Nexo-Agente-piloto.apk
           cd dist-android
           sha256sum Nexo-Agente-piloto.apk > SHA256SUMS.txt
@@ -53,5 +61,11 @@ jobs:
         with:
           name: Nexo-Agente-piloto
           path: dist-android/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nexo-Agente-CoreV2-prueba
+          path: dist-corev2/
           if-no-files-found: error
           retention-days: 14
