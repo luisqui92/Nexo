@@ -133,6 +133,28 @@ class TeamAccess(unittest.TestCase):
                 conn.execute("DELETE FROM users WHERE workspace_id='solo-native'")
                 conn.execute("DELETE FROM workspaces WHERE id='solo-native'")
 
+    def test_native_audio_is_idempotent_and_scoped(self):
+        import uuid
+        v=self.visit();path='/api/visits/'+v['id']+'/agent-audio'
+        raw=b'\x00\x00\x00\x18ftypM4A '+b'fixture'
+        key=str(uuid.uuid4())
+        def upload(cookie=self.ca,payload=raw,request_key=key):
+            return request('POST',path,raw=payload,mime='audio/mp4',cookie=cookie,
+                           extra_headers={'Idempotency-Key':request_key})
+        self.assertEqual(upload()['status'],409)
+        self.assertEqual(request('PATCH','/api/visits/'+v['id'],{'recordingConsentAt':'2026-10-13T10:00:00'},cookie=self.ca)['status'],200)
+        self.assertEqual(upload(self.cb)['status'],404)
+        self.assertEqual(upload(flows.AUTH_COOKIE)['status'],403)
+        first=upload();self.assertEqual(first['status'],201,first)
+        replay=upload();self.assertEqual(replay['status'],200,replay)
+        self.assertEqual(first['data']['audioId'],replay['data']['audioId'])
+        self.assertEqual(upload(payload=raw+b'other')['status'],409)
+        self.assertEqual(upload(request_key=str(uuid.uuid4()))['status'],409)
+        with server.db() as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM files WHERE record_id=?',(v['id'],)).fetchone()[0],1)
+        self.assertEqual(request('GET','/api/files/'+first['data']['audioId'],cookie=self.cb)['status'],404)
+        self.assertEqual(request('GET','/api/files/'+first['data']['audioId'])['status'],200)
+
     def test_visit_confirmation_and_transfer_preserve_authorship(self):
         v=self.visit()
         self.assertEqual(v['advisor'],'Ana Asesora');self.assertEqual(v['recordedById'],self.a['id'])

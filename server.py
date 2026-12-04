@@ -534,6 +534,54 @@ class Handler(BaseHTTPRequestHandler):
                     if not f: return self.reply(404,{'error':'Archivo no encontrado'})
                     self.get_record(conn,f['record_id'])
                     return self.reply(200,(UPLOADS/f['storage']).read_bytes(),f['mime'])
+                audio_match=re.fullmatch(r'/api/visits/([^/]+)/agent-audio',path)
+                if audio_match and method=='POST':
+                    v=self.get_record(conn,audio_match[1],'visits')
+                    actor=self.current_user
+                    if actor['role']!='advisor' or actor.get('workspaceKind')!='agency':
+                        return self.reply(403,{'error':'Esta carga corresponde al asesor.'})
+                    if v.get('status')!='Borrador':
+                        return self.reply(409,{'error':'La visita ya no admite grabaciones.'})
+                    if not v.get('recordingConsentAt'):
+                        return self.reply(409,{'error':'Registrá el consentimiento antes de grabar.'})
+                    key=self.headers.get('Idempotency-Key','')
+                    if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',key):
+                        raise ValueError('Identificador de grabación inválido')
+                    if self.headers.get('Content-Type','')!='audio/mp4':
+                        raise ValueError('Usá audio M4A')
+                    raw=self.body(raw=True,limit=25*1024*1024)
+                    if len(raw)<12 or len(raw)!=int(self.headers.get('Content-Length','0')) or raw[4:8]!=b'ftyp':
+                        raise ValueError('Audio M4A incompleto o inválido')
+                    digest=hashlib.sha256(raw).hexdigest()
+                    fid=str(uuid.uuid5(uuid.NAMESPACE_URL,'nexo-agent-audio/'+actor['workspaceId']+'/'+actor['id']+'/'+key))
+                    storage=fid+'.m4a'
+                    target=UPLOADS/storage
+                    existing=conn.execute('SELECT * FROM files WHERE id=?',(fid,)).fetchone()
+                    if existing:
+                        if existing['record_id']!=v['id'] or existing['mime']!='audio/mp4' or existing['size']!=len(raw) or existing['storage']!=storage or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
+                            return self.reply(409,{'error':'El identificador de audio ya se utilizó con otro contenido.'})
+                        if v.get('audioId')!=fid:
+                            return self.reply(409,{'error':'La visita tiene otra grabación vinculada.'})
+                        return self.reply(200,v)
+                    if v.get('audioId') or v.get('transcriptionJobId'):
+                        return self.reply(409,{'error':'La visita ya tiene audio. No se reemplazará.'})
+                    # Private file, exclusive creation. Recover same bytes after an interrupted DB commit.
+                    if target.exists():
+                        if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
+                            return self.reply(409,{'error':'Existe una carga incompleta o diferente.'})
+                    else:
+                        temporary=UPLOADS/(fid+'.'+uuid.uuid4().hex+'.part')
+                        try:
+                            with temporary.open('xb') as f:
+                                f.write(raw);f.flush();os.fsync(f.fileno())
+                            os.link(temporary,target)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+                    conn.execute('INSERT INTO files VALUES(?,?,?,?,?,?,?)',(fid,v['id'],'visita.m4a','audio/mp4',len(raw),storage,now()))
+                    v['audioId']=fid
+                    v['transcriptionJobId']=None
+                    put(conn,'visits',v)
+                    return self.reply(201,v)
                 if path == '/api/files' and method=='POST':
                     rid=query.get('recordId',[''])[0]; self.get_record(conn,rid)
                     parent_kind=conn.execute('SELECT kind FROM records WHERE id=?',(rid,)).fetchone()['kind']

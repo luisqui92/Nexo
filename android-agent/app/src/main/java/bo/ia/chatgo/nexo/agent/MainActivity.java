@@ -44,6 +44,7 @@ public final class MainActivity extends Activity {
     private MediaRecorder recorder;
     private File recording;
     private String recordingVisit="";
+    private boolean foreground=false;
     private JSONObject visit;
     private JSONObject sheet;
     private EditText transcript;
@@ -137,11 +138,14 @@ public final class MainActivity extends Activity {
         return requestBytes(method,path,data==null?null:data.toString().getBytes(StandardCharsets.UTF_8),"application/json");
     }
     private JSONObject requestBytes(String method,String path,byte[] data,String mime)throws Exception{
+        return requestBytes(method,path,data,mime,null);
+    }
+    private JSONObject requestBytes(String method,String path,byte[] data,String mime,String uploadKey)throws Exception{
         if(!path.startsWith("/api/"))throw new IOException("Invalid API path");
         HttpsURLConnection c=(HttpsURLConnection)new URL(BASE+path).openConnection();
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(path.equals("/api/auth/agent-login")||!logged?15000:90000);
         c.setRequestMethod(method);c.setRequestProperty("Accept","application/json");
-        c.setRequestProperty("Origin",BASE);if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
+        c.setRequestProperty("Origin",BASE);if(uploadKey!=null)c.setRequestProperty("Idempotency-Key",uploadKey);if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
         try{
             if(data!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type",mime);c.setFixedLengthStreamingMode(data.length);
                 try(OutputStream o=c.getOutputStream()){o.write(data);}}
@@ -201,6 +205,7 @@ public final class MainActivity extends Activity {
             String date=new SimpleDateFormat("EEEE, d 'de' MMMM",new Locale("es","BO")).format(new Date());
             frame(true,"Mi jornada",date+" · "+profile.optString("name"));
             action(content,"Iniciar una visita",true,this::newVisit);
+            showPendingAudio();
             section("Agenda pendiente");
             int count=0;
             for(int i=0;i<rows("events").length();i++){JSONObject e=rows("events").optJSONObject(i);
@@ -213,6 +218,7 @@ public final class MainActivity extends Activity {
         }else if(where.equals("Cuenta")){
             frame(true,"Mi cuenta",profile.optString("name"));
             content.addView(text(profile.optString("username"),17,INK,true));space(content,16);
+            showPendingAudio();
             action(content,"Actualizar información",false,()->refresh("Cuenta"));
             action(content,"Cerrar sesión",false,()->job("Cerrando sesión…",()->{try{return request("POST","/api/auth/logout",obj());}finally{cookie="";}},r->{profile=new JSONObject();state=new JSONObject();login();}));
         }else{
@@ -280,11 +286,14 @@ public final class MainActivity extends Activity {
         });
     }
     private void openVisit(JSONObject v){
-        page="Visitas";visit=v;sheet=v.optJSONObject("sheet");
+        upsertVisit(v);page="Visitas";visit=v;sheet=v.optJSONObject("sheet");
         frame(true,name("clients",v.optString("clientId"),"name"),name("properties",v.optString("propertyId"),"title")+" · "+v.optString("status"));
         if("Confirmada".equals(v.optString("status"))){content.addView(text(sheet==null?"Hoja confirmada":sheet.optString("summary"),16,INK,false));return;}
         consent=new CheckBox(this);consent.setText("Las personas presentes autorizan la grabación.");consent.setTextColor(INK);content.addView(consent);space(content,10);
-        action(content,recorder==null?"Grabar conversación":"Detener grabación",true,this::toggleRecord);
+        if(v.isNull("audioId")||v.optString("audioId").isEmpty()){
+            if(pendingForVisit(v.optString("id")))action(content,"Ver grabación pendiente",true,()->show("Hoy"));
+            else action(content,"Grabar conversación",true,this::toggleRecord);
+        }
         if(!v.optString("audioId","").isEmpty()&&!v.isNull("audioId"))action(content,"Transcribir audio",false,this::transcribe);
         transcript=field(content,"Transcripción / notas",v.optString("transcript",""),false,true);
         action(content,"Guardar borrador",false,()->saveText(false));
@@ -293,6 +302,9 @@ public final class MainActivity extends Activity {
     }
     private void toggleRecord(){
         if(recorder!=null){finishRecord();return;}
+        if(!foreground){notice("Volvé a abrir Nexo antes de grabar.");return;}
+        if(pendingForVisit(visit.optString("id"))){notice("Ya hay audio guardado en este dispositivo. Sincronizalo desde Hoy.");return;}
+        if(!visit.isNull("audioId")&&!visit.optString("audioId").isEmpty()){notice("Esta visita ya tiene una grabación.");return;}
         if(!consent.isChecked()){notice("Confirmá el consentimiento antes de grabar.");return;}
         if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);return;}
@@ -300,34 +312,96 @@ public final class MainActivity extends Activity {
         job("Registrando autorización…",()->request("PATCH","/api/visits/"+enc(target.getString("id")),
             obj("recordingConsentAt",new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",Locale.US).format(new Date()))),r->{
                 visit=r;try{
-                    recording=File.createTempFile("visit-",".m4a",getFilesDir());recordingVisit=r.getString("id");
+                    if(!foreground){notice("Volvé a la visita para iniciar el micrófono.");return;}
+                    recordingVisit=r.getString("id");
+                    String owner=profile.getString("id"),workspace=profile.getString("workspaceId");
+                    if(!safeId(owner)||!safeId(workspace)||!safeId(recordingVisit))throw new IOException("Identificador inválido");
+                    recording=new File(audioFolder(),workspace+"__"+owner+"__"+recordingVisit+"__"+UUID.randomUUID()+".capture");
+                    if(!recording.createNewFile())throw new IOException("No se pudo reservar el audio");
                     recorder=Build.VERSION.SDK_INT>=31?new MediaRecorder(this):new MediaRecorder();
                     recorder.setAudioSource(MediaRecorder.AudioSource.MIC);recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
                     recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);recorder.setAudioEncodingBitRate(64000);
                     recorder.setMaxFileSize(24L*1024*1024);recorder.setMaxDuration(30*60*1000);
-                    recorder.setOutputFile(recording.getAbsolutePath());recorder.prepare();recorder.start();
+                    recorder.setOutputFile(recording.getAbsolutePath());
+                    recorder.setOnInfoListener((mr,what,extra)->{if(mr==recorder&&(what==MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED||what==MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED))finishRecord();});
+                    recorder.setOnErrorListener((mr,what,extra)->{if(mr==recorder)finishRecord();});
+                    recorder.prepare();recorder.start();
                     getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                     frame(true,"Grabando visita","Mantené Nexo abierto. La conversación se guarda al detener.");
                     action(content,"Detener y guardar",true,this::finishRecord);
-                }catch(Exception e){if(recorder!=null)recorder.release();recorder=null;notice("No se pudo iniciar el micrófono.");}
+                }catch(Exception e){if(recorder!=null)recorder.release();recorder=null;if(recording!=null&&recording.length()==0)recording.delete();recording=null;notice("No se pudo iniciar el micrófono.");}
             });
+    }
+    private File audioFolder(){
+        File folder=new File(getFilesDir(),"pending-audio");
+        if(!folder.exists())folder.mkdirs();
+        return folder;
+    }
+    private static boolean safeId(String id){return id!=null&&id.matches("[A-Za-z0-9-]{1,80}");}
+    private String ownerPrefix(){
+        String owner=profile.optString("id"),workspace=profile.optString("workspaceId");
+        return safeId(owner)&&safeId(workspace)?workspace+"__"+owner+"__":"";
+    }
+    private File[] ownAudio(){
+        String prefix=ownerPrefix();
+        if(prefix.isEmpty())return new File[0];
+        File[] list=audioFolder().listFiles(f->f.isFile()&&f.getName().startsWith(prefix)&&(f.getName().endsWith(".ready")||f.getName().endsWith(".capture")));
+        if(list==null)return new File[0];
+        Arrays.sort(list,Comparator.comparingLong(File::lastModified));return list;
+    }
+    private String[] audioParts(File f){return f.getName().replaceFirst("\\.(ready|capture)$","").split("__",-1);}
+    private boolean pendingForVisit(String id){
+        for(File f:ownAudio()){String[] parts=audioParts(f);if(parts.length==4&&parts[2].equals(id))return true;}
+        return false;
+    }
+    private void showPendingAudio(){
+        File[] files=ownAudio();if(files.length==0)return;
+        section("Grabaciones en este teléfono");
+        for(File f:files){
+            String[] parts=audioParts(f);if(parts.length!=4)continue;
+            boolean ready=f.getName().endsWith(".ready");
+            row("Visita · "+new SimpleDateFormat("dd/MM HH:mm",Locale.US).format(new Date(f.lastModified())),
+                ready?"Pendiente de sincronizar":"Grabación interrumpida: puede estar incompleta",
+                ready?()->syncAudio(f):()->new AlertDialog.Builder(this).setTitle("Grabación interrumpida")
+                    .setMessage("El archivo está conservado, pero puede ser ilegible. Solo descartalo si confirmás que no lo necesitás.")
+                    .setNegativeButton("Conservar",null).setPositiveButton("Descartar",(d,w)->{if(f.delete())show(page);else notice("No se pudo eliminar.");}).show());
+        }
     }
     private void finishRecord(){
         if(recorder==null)return;
-        try{recorder.stop();}catch(RuntimeException e){notice("Grabación demasiado corta o interrumpida.");}
+        boolean complete=false;
+        try{recorder.stop();complete=true;}catch(RuntimeException e){notice("Grabación interrumpida. El archivo se conserva para revisión.");}
         finally{recorder.release();recorder=null;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
-        uploadRecording();
+        File source=recording;recording=null;recordingVisit="";
+        if(source==null||!source.isFile()){notice("No se encontró el archivo de audio.");return;}
+        if(!complete||source.length()<12||source.length()>25L*1024*1024){
+            if(foreground)show("Hoy");notice("El audio puede estar incompleto y permanece en el dispositivo.");return;
+        }
+        File ready=new File(source.getParentFile(),source.getName().replaceFirst("\\.capture$",".ready"));
+        if(!source.renameTo(ready)){if(foreground)show("Hoy");notice("El audio permanece en el dispositivo, pero no se pudo preparar su envío.");return;}
+        if(foreground)show("Hoy");
+        notice("Grabación guardada en el teléfono.");
+        if(foreground)syncAudio(ready);
     }
-    private void uploadRecording(){
-        File f=recording;String vid=recordingVisit;
-        if(f==null||!f.isFile()||f.length()==0||f.length()>25L*1024*1024){notice("Audio no válido. Revisá la visita.");return;}
-        job("Guardando grabación…",()->{
+    private void syncAudio(File f){
+        String prefix=ownerPrefix();String[] parts=audioParts(f);
+        if(!logged||prefix.isEmpty()||!f.getName().startsWith(prefix)||!f.getName().endsWith(".ready")||parts.length!=4||
+            !safeId(parts[2])||!safeId(parts[3])||!f.isFile()||f.length()<12||f.length()>25L*1024*1024){notice("No se puede sincronizar este archivo.");return;}
+        String vid=parts[2],key=parts[3];
+        job("Sincronizando grabación…",()->{
             byte[] bytes=java.nio.file.Files.readAllBytes(f.toPath());
-            JSONObject a=requestBytes("POST","/api/files?recordId="+enc(vid)+"&name=visita.m4a",bytes,"audio/mp4");
-            JSONObject result=request("PATCH","/api/visits/"+enc(vid),obj("audioId",a.getString("id"),"transcriptionJobId",JSONObject.NULL));
-            f.delete();return result;
-        },v->{recording=null;recordingVisit="";openVisit(v);notice("Grabación guardada. Podés transcribirla.");});
-        action(content,"Reintentar audio guardado",false,this::uploadRecording);
+            JSONObject result=requestBytes("POST","/api/visits/"+enc(vid)+"/agent-audio",bytes,"audio/mp4",key);
+            if(!vid.equals(result.optString("id"))||result.isNull("audioId")||result.optString("audioId").isEmpty())throw new IOException("Respuesta inválida");
+            if(!f.delete())throw new ApiError("Audio sincronizado. El archivo local se conserva hasta el próximo intento.");
+            return result;
+        },v->{upsertVisit(v);if(foreground)openVisit(v);notice("Grabación sincronizada. Podés transcribirla.");});
+    }
+    private void upsertVisit(JSONObject v){
+        JSONArray old=rows("visits");JSONArray updated=new JSONArray();boolean found=false;
+        for(int i=0;i<old.length();i++){JSONObject row=old.optJSONObject(i);if(row==null)continue;
+            if(v.optString("id").equals(row.optString("id"))){updated.put(v);found=true;}else updated.put(row);}
+        if(!found)updated.put(v);
+        try{state.put("visits",updated);}catch(JSONException ignored){}
     }
     private void transcribe(){
         JSONObject v=visit;
@@ -387,6 +461,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){super.onRequestPermissionsResult(code,p,r);if(code==MIC)notice(r.length==1&&r[0]==PackageManager.PERMISSION_GRANTED?"Micrófono autorizado. Tocá Grabar conversación.":"Permiso de micrófono denegado.");}
     @Override public void onBackPressed(){if(recorder!=null||busy){notice("Terminá la operación actual.");return;}if(logged)show("Hoy");else super.onBackPressed();}
-    @Override protected void onStop(){super.onStop();if(recorder!=null)finishRecord();}
+    @Override protected void onStart(){super.onStart();foreground=true;}
+    @Override protected void onStop(){foreground=false;super.onStop();if(recorder!=null)finishRecord();}
     @Override protected void onDestroy(){destroyed=true;if(recorder!=null){try{recorder.stop();}catch(Exception ignored){}recorder.release();recorder=null;}io.shutdown();super.onDestroy();}
 }

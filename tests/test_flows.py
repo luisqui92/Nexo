@@ -17,7 +17,7 @@ from reception import available, handle_voice, handle_whatsapp
 from logic import amount, extract_visit, matching
 
 AUTH_COOKIE=''
-def request(method,path,body=None,raw=None,mime='application/json',cookie=None,origin=None,host='localhost'):
+def request(method,path,body=None,raw=None,mime='application/json',cookie=None,origin=None,host='localhost',extra_headers=None):
     h=object.__new__(server.Handler)
     payload=raw if raw is not None else json.dumps(body or {}).encode()
     h.path=path
@@ -25,6 +25,7 @@ def request(method,path,body=None,raw=None,mime='application/json',cookie=None,o
     if cookie is None: cookie=AUTH_COOKIE
     if cookie: h.headers['Cookie']=cookie
     if origin: h.headers['Origin']=origin
+    if extra_headers: h.headers.update(extra_headers)
     h.rfile=io.BytesIO(payload)
     result={}
     h.reply=lambda status,data,mime='application/json':result.update(status=status,data=data,mime=mime)
