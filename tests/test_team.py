@@ -188,6 +188,28 @@ class TeamAccess(unittest.TestCase):
             server.put(conn,'visits',row)
         self.assertEqual(upload(visit_path,request_key=str(uuid.uuid4()))['status'],409)
 
+    def test_agent_private_preview_scope_and_integrity(self):
+        import uuid
+        path='/api/clients/'+self.client['id']+'/agent-attachments?name=fixture.pdf'
+        payload=b'%PDF-1.7 fixture'
+        saved=request('POST',path,raw=payload,mime='application/pdf',cookie=self.ca,
+                      extra_headers={'Idempotency-Key':str(uuid.uuid4())})
+        self.assertEqual(saved['status'],201,saved)
+        fid=saved['data']['id'];preview='/api/files/'+fid+'/agent-preview'
+        self.assertEqual(request('GET',preview,cookie=self.cb)['status'],404)
+        self.assertEqual(request('GET',preview,cookie='')['status'],401)
+        self.assertEqual(request('GET',preview,cookie=flows.AUTH_COOKIE)['status'],403)
+        response=request('GET',preview,cookie=self.ca)
+        self.assertEqual(response['status'],200,response)
+        self.assertEqual(response['data'],payload)
+        self.assertEqual(response['mime'],'application/pdf')
+        with server.db() as conn:
+            conn.execute('UPDATE files SET size=size+1 WHERE id=?',(fid,))
+        self.assertEqual(request('GET',preview,cookie=self.ca)['status'],409)
+        with server.db() as conn:
+            conn.execute('UPDATE files SET size=?,mime=? WHERE id=?',(len(payload),'audio/mp4',fid))
+        self.assertEqual(request('GET',preview,cookie=self.ca)['status'],415)
+
     def test_agent_client_edit_and_calendar_scope(self):
         cid=self.client['id']
         patch={'name':'Cliente actualizado','email':'fixture@example.test','currency':'BOB',

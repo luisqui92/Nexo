@@ -565,6 +565,25 @@ class Handler(BaseHTTPRequestHandler):
                         validate(conn,'events',event); put(conn,'events',event)
                     visit.update({'sheet':sheet,'status':'Confirmada','confirmedAt':now(),'confirmedById':self.current_user['id']});put(conn,'visits',visit)
                     return self.reply(200,visit)
+                preview_match=re.fullmatch(r'/api/files/([^/]+)/agent-preview',path)
+                if preview_match and method=='GET':
+                    actor=self.current_user
+                    if actor['role']!='advisor' or actor.get('workspaceKind')!='agency':
+                        return self.reply(403,{'error':'Vista previa exclusiva para asesores.'})
+                    f=conn.execute('SELECT * FROM files WHERE id=?',(preview_match[1],)).fetchone()
+                    if not f: return self.reply(404,{'error':'Archivo no encontrado'})
+                    self.get_record(conn,f['record_id'])
+                    allowed=('application/pdf','image/jpeg','image/png','image/webp')
+                    if f['mime'] not in allowed or not 0<f['size']<=10*1024*1024:
+                        return self.reply(415,{'error':'Formato o tamaño no compatible con la vista previa.'})
+                    source=(UPLOADS/f['storage']).resolve()
+                    if not source.is_relative_to(UPLOADS.resolve()) or not source.is_file():
+                        return self.reply(404,{'error':'Archivo no disponible'})
+                    with source.open('rb') as stream:
+                        raw=stream.read(10*1024*1024+1)
+                    if len(raw)!=f['size']:
+                        return self.reply(409,{'error':'El archivo está incompleto.'})
+                    return self.reply(200,raw,f['mime'])
                 match = re.fullmatch(r'/api/files/([^/]+)',path)
                 if match and method=='GET':
                     f = conn.execute('SELECT * FROM files WHERE id=?',(match[1],)).fetchone()

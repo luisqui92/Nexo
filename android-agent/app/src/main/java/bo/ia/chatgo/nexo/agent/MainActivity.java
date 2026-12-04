@@ -53,6 +53,7 @@ public final class MainActivity extends Activity {
     private String attachmentKind="",attachmentParent="",attachmentOwner="",attachmentKey="";
     private android.net.Uri attachmentUri;
     private String attachmentName="",attachmentMime="";
+    private AttachmentPreview preview;
 
     interface Work { JSONObject run() throws Exception; }
     interface Result { void accept(JSONObject value) throws Exception; }
@@ -61,6 +62,7 @@ public final class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().setStatusBarColor(GREEN);
         getWindow().setNavigationBarColor(PAPER);
+        AttachmentPreview.cleanAbandoned(getCacheDir());
         login();
     }
     private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
@@ -497,7 +499,7 @@ public final class MainActivity extends Activity {
             JSONObject f=files.optJSONObject(i);if(f==null||!id.equals(f.optString("record_id")))continue;
             String mime=f.optString("mime");
             if(!Arrays.asList("application/pdf","image/jpeg","image/png","image/webp").contains(mime))continue;
-            found=true;row(f.optString("filename"),mime.equals("application/pdf")?"Documento PDF":"Fotografía",null);
+            found=true;row(f.optString("filename"),mime.equals("application/pdf")?"Documento PDF · Abrir":"Fotografía · Abrir",()->openAttachment(f,kind,id));
         }
         if(!found)content.addView(text("Sin documentos adjuntos.",14,MUTED,false));
         space(content,12);
@@ -508,6 +510,16 @@ public final class MainActivity extends Activity {
             }
             action(content,"Adjuntar foto o PDF",false,()->chooseAttachment(kind,id));
         }
+    }
+    private void openAttachment(JSONObject f,String kind,String id){
+        if(!logged||cookie.isEmpty()||!id.equals(f.optString("record_id")))return;
+        String fid=f.optString("id");
+        if(!safeId(fid)){notice("Identificador de archivo inválido.");return;}
+        if(preview!=null)preview.close();
+        try{
+            preview=new AttachmentPreview(this,BASE+"/api/files/"+enc(fid)+"/agent-preview",cookie,f.optString("mime"),f.optString("filename"));
+            preview.show();
+        }catch(Exception e){notice("No se pudo abrir la vista previa.");}
     }
     private void clearAttachment(){
         attachmentUri=null;attachmentKind="";attachmentParent="";attachmentOwner="";attachmentKey="";attachmentName="";attachmentMime="";
@@ -796,6 +808,6 @@ public final class MainActivity extends Activity {
     @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){super.onRequestPermissionsResult(code,p,r);if(code==MIC)notice(r.length==1&&r[0]==PackageManager.PERMISSION_GRANTED?"Micrófono autorizado. Tocá Grabar conversación.":"Permiso de micrófono denegado.");}
     @Override public void onBackPressed(){if(recorder!=null||busy){notice("Terminá la operación actual.");return;}if(logged)show("Hoy");else super.onBackPressed();}
     @Override protected void onStart(){super.onStart();foreground=true;}
-    @Override protected void onStop(){foreground=false;super.onStop();if(recorder!=null)finishRecord();}
+    @Override protected void onStop(){foreground=false;if(preview!=null){preview.close();preview=null;}super.onStop();if(recorder!=null)finishRecord();}
     @Override protected void onDestroy(){destroyed=true;if(recorder!=null){try{recorder.stop();}catch(Exception ignored){}recorder.release();recorder=null;}io.shutdown();super.onDestroy();}
 }
