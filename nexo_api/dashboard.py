@@ -3,7 +3,7 @@ import re
 import accounts
 from .postgres import DatabaseUnavailable
 
-def read_dashboard(pool,headers,*,report=False,advisor=None,limit=25,after=''):
+def read_dashboard(pool,headers,*,report=False,subscription=False,advisor=None,limit=25,after=''):
     import psycopg
     from psycopg_pool import PoolTimeout,PoolClosed,TooManyRequests
     token=accounts.token_from(headers)
@@ -16,6 +16,7 @@ def read_dashboard(pool,headers,*,report=False,advisor=None,limit=25,after=''):
             conn.execute("SET LOCAL statement_timeout = '5s'")
             conn.execute('SET LOCAL ROLE nexo_crm_reader')
             digest=accounts.token_hash(token)
+            if subscription: return conn.execute('SELECT nexo.subscription_summary(%s)',(digest,)).fetchone()[0]
             if report: return conn.execute('SELECT nexo.commercial_report(%s,%s)',(digest,advisor)).fetchone()[0]
             return conn.execute('SELECT nexo.actionable_inbox(%s,%s,%s)',(digest,after,limit)).fetchone()[0]
     except psycopg.Error as exc:

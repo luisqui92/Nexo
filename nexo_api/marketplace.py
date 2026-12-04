@@ -62,7 +62,7 @@ def call(pool,headers,action,**kw):
             else: raise ValueError('Acción inválida')
             return conn.execute(query,args).fetchone()[0]
     except psycopg.Error as exc:
-        errors={'NX400':(400,'Datos inválidos'),'NX401':(401,'Iniciá sesión para abrir tu panel.'),
+        errors={'NX402':(402,'Cupo de suscripción alcanzado o plan restringido.'),'NX400':(400,'Datos inválidos'),'NX401':(401,'Iniciá sesión para abrir tu panel.'),
                 'NX403':(403,'Acceso de gerencia requerido'),'NX404':(404,'Registro no encontrado'),
                 'NX409':(409,'El registro cambió o la solicitud no puede completarse.'),'NX429':(429,'Límite de consultas alcanzado.')}
         if exc.sqlstate in errors:

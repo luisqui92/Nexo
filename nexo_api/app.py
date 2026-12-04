@@ -322,6 +322,10 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         def commercial_report(request: Request,advisor: str=None):
             return dashboard(request,report=True,advisor=advisor)
 
+        @app.get('/api/v2/subscription')
+        def subscription(request: Request):
+            return dashboard(request,subscription=True)
+
         @app.get('/api/v2/notifications')
         def actionable_inbox(request: Request,limit: int=25,after: str=''):
             return dashboard(request,limit=limit,after=after)

@@ -16,7 +16,7 @@ def query(pool,sql,args):
             conn.execute('SET LOCAL ROLE nexo_authenticator')
             return conn.execute(sql,args).fetchone()
     except psycopg.Error as exc:
-        errors={'NX400':(400,'Datos inválidos'),'NX403':(403,'Acceso de gerencia requerido'),
+        errors={'NX402':(402,'Cupo de suscripción alcanzado o plan restringido.'),'NX400':(400,'Datos inválidos'),'NX403':(403,'Acceso de gerencia requerido'),
                 'NX404':(404,'Registro no encontrado'),'NX409':(409,'La solicitud entra en conflicto con un registro existente.')}
         if exc.sqlstate in errors:
             status,message=errors[exc.sqlstate]

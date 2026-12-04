@@ -22,8 +22,8 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql','0028_marketplace.sql','0029_inquiry_review.sql','0030_commercial_reporting.sql'):
-                owner.execute((ROOT/'migrations/postgres'/name).read_text())
+            for migration in sorted((ROOT/'migrations/postgres').glob('*.sql')):
+                owner.execute(migration.read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
             for uid,role,wid,kind in [('ana','advisor','a','agency'),('bruno','advisor','a','agency'),('admin','admin','a','agency'),('other','advisor','b','agency'),('adminb','admin','b','agency'),('solo','advisor','solo','independent')]:
@@ -378,6 +378,43 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(activated.status_code,200,activated.text)
                 self.assertEqual((await c.get(me,headers=second_cookie)).status_code,401)
                 self.assertEqual((await c.post(login,json={'username':'newadvisor','password':'replacement-fixture-password'})).status_code,200)
+                # Subscription caps apply to real CRM and management writes, not just the dashboard.
+                import asyncio
+                sub='/api/v2/subscription'
+                self.assertEqual((await c.get(sub,headers=mh)).json(),{'managed':False})
+                self.assertEqual((await c.get(sub,headers=auth)).status_code,403)
+                with psycopg.connect(DSN) as owner:
+                    existing_clients=owner.execute("SELECT count(*) FROM nexo.records WHERE workspace_id='a' AND kind='clients'").fetchone()[0]
+                    existing_properties=owner.execute("SELECT count(*) FROM nexo.records WHERE workspace_id='a' AND kind='properties'").fetchone()[0]
+                    owner.execute("INSERT INTO nexo.workspace_subscriptions(workspace_id,plan_code,status,advisor_limit,client_limit,property_limit,analysis_attempts,analysis_characters,provider_budget,transcription_calls,transcription_bytes) VALUES('a','fixture','active',3,%s,%s,20,20000,10000,5,100000)",(existing_clients+1,existing_properties))
+                    self.assertEqual(owner.execute("SELECT monthly_attempts,monthly_characters FROM nexo.ai_usage_limits WHERE workspace_id='a'").fetchone(),(20,20000))
+                    self.assertEqual(owner.execute("SELECT enabled,monthly_calls FROM nexo.transcription_plans WHERE workspace_id='a'").fetchone(),(False,5))
+                    with self.assertRaises(psycopg.Error) as rejected,owner.transaction():
+                        owner.execute("UPDATE nexo.transcription_plans SET monthly_calls=6 WHERE workspace_id='a'")
+                    self.assertEqual(rejected.exception.sqlstate,'NX402')
+                self.assertEqual((await c.get(sub,headers=bh)).json(),{'managed':False})
+                summary=await c.get(sub,headers=mh)
+                self.assertEqual(summary.status_code,200,summary.text)
+                self.assertEqual(summary.json()['counts']['advisors'],3)
+                self.assertEqual(summary.json()['limits']['clients'],existing_clients+1)
+                self.assertEqual((await c.post(team,headers=mh,json={**new_account,'username':'quota-advisor'})).status_code,402)
+                property_payload={'title':'Otra casa','zone':'Centro','operation':'Venta','currency':'BOB','type':'Casa','status':'Disponible','price':100000}
+                self.assertEqual((await c.post('/api/v2/crm/properties',headers={**mh,'Idempotency-Key':'quota-property-001'},json=property_payload)).status_code,402)
+                async def add_quota(n):
+                    return await c.post(url,headers={**auth,'Idempotency-Key':'quota-client-fixture-'+str(n)},json={**payload,'name':'Quota '+str(n)})
+                results=await asyncio.gather(add_quota(1),add_quota(2))
+                self.assertEqual(sorted(r.status_code for r in results),[201,402],[r.text for r in results])
+                winner=1 if results[0].status_code==201 else 2
+                self.assertEqual((await add_quota(winner)).status_code,200)
+                with psycopg.connect(DSN) as owner:
+                    owner.execute("UPDATE nexo.workspace_subscriptions SET status='restricted' WHERE workspace_id='a'")
+                    self.assertEqual(owner.execute("SELECT monthly_attempts FROM nexo.ai_usage_limits WHERE workspace_id='a'").fetchone()[0],0)
+                    self.assertEqual(owner.execute("SELECT monthly_calls FROM nexo.transcription_plans WHERE workspace_id='a'").fetchone()[0],0)
+                self.assertEqual((await c.get(url,headers=auth)).status_code,200)
+                self.assertEqual((await add_quota(3)).status_code,402)
+                with psycopg.connect(DSN) as owner:
+                    owner.execute("UPDATE nexo.workspace_subscriptions SET status='active' WHERE workspace_id='a'")
+                    self.assertEqual(owner.execute("SELECT monthly_attempts FROM nexo.ai_usage_limits WHERE workspace_id='a'").fetchone()[0],20)
                 self.assertEqual((await c.post('/api/v2/auth/manager-logout',headers=mh)).status_code,200)
                 self.assertEqual((await c.get('/api/v2/auth/manager-me',headers=mh)).status_code,401)
                 with psycopg.connect(DSN) as owner:
@@ -415,5 +452,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 owner.execute('DROP ROLE nexo_auth_test')
                 owner.execute('DROP ROLE nexo_authenticator')
                 owner.execute('DROP ROLE nexo_market_public')
+                owner.execute('DROP ROLE nexo_provider_worker')
+                owner.execute('DROP ROLE nexo_ai_worker')
                 owner.execute('DROP ROLE nexo_client_writer')
                 owner.execute('DROP ROLE nexo_crm_reader')

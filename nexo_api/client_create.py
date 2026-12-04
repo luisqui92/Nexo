@@ -56,5 +56,9 @@ def create_client(pool, headers, request_key, payload):
             conn.execute('INSERT INTO nexo.client_creation_requests(workspace_id,actor_id,request_key,payload_hash,record_id) VALUES (%s,%s,%s,%s,%s)',
                          (wid,uid,request_key,digest,rid))
             return {'item':body,'revision':1}, True
-    except (psycopg.Error, PoolTimeout, PoolClosed, TooManyRequests):
+    except psycopg.Error as exc:
+        if exc.sqlstate=='NX402':
+            raise accounts.AccessError('Cupo de suscripción alcanzado o plan restringido.',402) from None
+        raise DatabaseUnavailable('Datos temporalmente no disponibles') from None
+    except (PoolTimeout, PoolClosed, TooManyRequests):
         raise DatabaseUnavailable('Datos temporalmente no disponibles') from None

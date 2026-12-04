@@ -28,7 +28,7 @@ def create_property(pool,headers,key,payload):
             row=conn.execute('SELECT item,revision,created FROM nexo.create_property(%s,%s,%s)',(accounts.token_hash(token),key,Jsonb(data))).fetchone()
             return {'item':row[0],'revision':row[1]},row[2]
     except psycopg.Error as exc:
-        errors={'NX401':(401,'Iniciá sesión para abrir tu panel.'),'NX403':(403,'Acceso no autorizado'),
+        errors={'NX402':(402,'Cupo de suscripción alcanzado o plan restringido.'),'NX401':(401,'Iniciá sesión para abrir tu panel.'),'NX403':(403,'Acceso no autorizado'),
                 'NX404':(404,'Registro no encontrado'),'NX400':(400,'Datos o vínculos inválidos'),
                 'NX409':(409,'La clave ya corresponde a otra solicitud.')}
         if exc.sqlstate in errors:
