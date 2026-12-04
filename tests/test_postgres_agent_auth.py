@@ -22,7 +22,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0021_agent_auth.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0021_agent_auth.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
@@ -30,6 +30,9 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 owner.execute("INSERT INTO nexo.users VALUES (%s,%s,%s,%s,%s,%s,1,'2026-10-01','','','','','',%s,%s,'0')",(uid,uid,uid,role,digest,salt,wid,kind))
             for rid,uid,wid in [('c1','ana','a'),('c2','bruno','a'),('c3','other','b')]:
                 owner.execute("INSERT INTO nexo.records VALUES (%s,'clients',%s,'2026-10-01',%s)",(rid,Jsonb({'id':rid,'advisorId':uid}),wid))
+            for rid,uid,wid in [('p1','ana','a'),('p2','bruno','a'),('p3','other','b')]:
+                owner.execute("INSERT INTO nexo.records(id,kind,body,updated,workspace_id) VALUES (%s,'properties',%s,'2026-10-01',%s)",
+                    (rid,Jsonb({'id':rid,'title':rid,'advisorIds':[uid]}),wid))
             owner.execute("CREATE ROLE nexo_auth_test LOGIN PASSWORD 'ci-auth-only-password' NOSUPERUSER NOBYPASSRLS")
             owner.execute('GRANT nexo_authenticator,nexo_client_writer TO nexo_auth_test')
         try:
@@ -76,6 +79,27 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await c.patch(detail,headers=auth,json={'revision':2,'patch':{'advisorId':'bruno'}})).status_code,400)
                 self.assertEqual((await c.patch(url+'/c2',headers=auth,json={'revision':1,'patch':{'name':'Ajeno'}})).status_code,404)
                 self.assertEqual((await c.get(detail,headers=auth)).json(),changed.json())
+                visits='/api/v2/crm/visits'
+                visit_payload={'clientId':item['id'],'propertyId':'p1','date':'2026-12-04T10:30','transcript':'Notas de la visita'}
+                visit_headers={**auth,'Idempotency-Key':'native-visit-fixture-001'}
+                for other_key,other_payload in [('native-visit-forbidden-001',{**visit_payload,'clientId':'c2'}),
+                                                ('native-visit-forbidden-002',{**visit_payload,'propertyId':'p3'})]:
+                    rejected=await c.post(visits,headers={**auth,'Idempotency-Key':other_key},json=other_payload)
+                    self.assertEqual(rejected.status_code,404,rejected.text)
+                new_visit=await c.post(visits,headers=visit_headers,json=visit_payload)
+                self.assertEqual(new_visit.status_code,201,new_visit.text)
+                self.assertEqual(new_visit.json()['item']['status'],'Borrador')
+                self.assertEqual(new_visit.json()['item']['advisorId'],'ana')
+                repeated=await c.post(visits,headers=visit_headers,json=visit_payload)
+                self.assertEqual(repeated.status_code,200,repeated.text)
+                self.assertEqual(repeated.json(),new_visit.json())
+                visit_url=visits+'/'+new_visit.json()['item']['id']
+                edited=await c.patch(visit_url,headers=auth,json={'revision':1,'patch':{'transcript':'Notas revisadas'}})
+                self.assertEqual(edited.status_code,200,edited.text)
+                self.assertEqual(edited.json()['revision'],2)
+                self.assertEqual((await c.patch(visit_url,headers=auth,json={'revision':1,'patch':{'transcript':'Obsoleto'}})).status_code,409)
+                self.assertEqual((await c.patch(visit_url,headers=auth,json={'revision':2,'patch':{'propertyId':'p2'}})).status_code,400)
+                self.assertEqual((await c.get(visit_url,headers=auth)).json(),edited.json())
                 with psycopg.connect(DSN) as owner:
                     owner.execute("UPDATE nexo.users SET active=0 WHERE id='ana'")
                 self.assertEqual((await c.get(me,headers=auth)).status_code,401)

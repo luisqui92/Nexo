@@ -23,7 +23,7 @@ ni fotografías/documentos nativos, ni todas las operaciones del CRM aún. Alta 
 Para producción, completar funcionalidad, recuperación, seguridad, pruebas
 de dispositivo y firma release estable.
 
-## Variante Core v2 (clientes y consultas)
+## Variante Core v2 (clientes y visitas)
 Compilar con gradle :app:assembleCoreV2Debug :app:lintCoreV2Debug.
 Artefacto independiente Nexo-Agente-CoreV2-prueba.apk, ID bo.ia.chatgo.nexo.agent.corev2.
 No reemplaza el APK existente. Usa únicamente rutas /api/v2 de HTTPS en el dominio
@@ -31,7 +31,7 @@ previsto app.chatgo.ia.bo. No hay servidor Core v2 desplegado ni proxy TLS proba
 No habilitar exposición pública del servicio loopback experimental para probarlo.
 Para una futura prueba controlada se requiere un entorno TLS privado autorizado y
 cuentas ficticias, PostgreSQL migrado, NEXO_LAB_AGENT_AUTH=1 y permisos de lector.
-La variante no graba ni envía archivos, crea clientes y edita solo datos de contacto con revisión e idempotencia; no usa SQLite,
+La variante no graba ni envía archivos, crea clientes, edita datos de contacto y crea/edita borradores de visitas sin evidencia, con revisión e idempotencia; no usa SQLite,
 no incluye WebView y no conserva credenciales ni cartera en disco. Consulta en páginas
 de 25, verifica identidad y asignación, elimina la vista al ir a segundo plano.
 Los IDs de páginas no son una instantánea global: actualizar si cambian asignaciones.

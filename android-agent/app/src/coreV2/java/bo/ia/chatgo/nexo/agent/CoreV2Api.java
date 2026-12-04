@@ -7,7 +7,7 @@ import java.util.*;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
-/** Laboratory transport with narrow client writes. No legacy API or fallback. */
+/** Laboratory transport with narrow client and visit writes. No legacy API or fallback. */
 final class CoreV2Api {
     static final String BASE="https://app.chatgo.ia.bo";
     static final String PREFIX="/api/v2/";
@@ -93,6 +93,25 @@ final class CoreV2Api {
         if(!validId(id)||revision<1)throw new IOException("Revisión inválida");
         verify();
         return checkedClient(request("PATCH","crm/clients/"+id,new JSONObject().put("revision",revision).put("patch",patch)),id);
+    }
+    JSONObject visit(String id)throws Exception{
+        if(!validId(id))throw new IOException("Identificador inválido");
+        verify();
+        return checkedClient(request("GET","crm/visits/"+id,null),id);
+    }
+    JSONObject createVisit(JSONObject payload,String key)throws Exception{
+        if(key==null||!key.matches("[A-Za-z0-9_-]{16,128}"))throw new IOException("Solicitud inválida");
+        verify();
+        JSONObject result=checkedClient(request("POST","crm/visits",payload,key),"");
+        JSONObject item=result.getJSONObject("item");
+        if(!payload.getString("clientId").equals(item.optString("clientId"))||
+           !payload.getString("propertyId").equals(item.optString("propertyId")))throw new IOException("Vínculos inválidos");
+        return result;
+    }
+    JSONObject editVisit(String id,long revision,JSONObject patch)throws Exception{
+        if(!validId(id)||revision<1)throw new IOException("Revisión inválida");
+        verify();
+        return checkedClient(request("PATCH","crm/visits/"+id,new JSONObject().put("revision",revision).put("patch",patch)),id);
     }
     private JSONObject request(String method,String path,JSONObject body)throws Exception{
         return request(method,path,body,null);

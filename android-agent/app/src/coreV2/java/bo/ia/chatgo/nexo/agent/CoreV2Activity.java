@@ -29,6 +29,8 @@ public final class CoreV2Activity extends Activity {
     private JSONObject profile;
     private JSONObject pendingCreate;
     private String pendingKey="";
+    private JSONObject pendingVisit;
+    private String pendingVisitKey="";
     private LinearLayout root,body;
     private TextView status;
     private int selected=0;
@@ -127,8 +129,8 @@ public final class CoreV2Activity extends Activity {
         status.setText(message==null?"No se pudo consultar Core v2. Revisá la conexión y el servidor de prueba.":message);
     }
     private void login(){
-        profile=null;recheck=false;pendingCreate=null;pendingKey="";
-        frame("Tu cartera","Laboratorio Core v2 · clientes y consultas de cartera.",false);
+        profile=null;recheck=false;pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";
+        frame("Tu cartera","Laboratorio Core v2 · clientes y visitas.",false);
         EditText name=field("Usuario",false),pass=field("Contraseña",true);
         action("Iniciar sesión",true,()->{
             String u=name.getText().toString().trim(),p=pass.getText().toString();
@@ -146,6 +148,7 @@ public final class CoreV2Activity extends Activity {
             JSONArray records=r.getJSONArray("items");
             frame(LABELS[index],profile.optString("name")+" · Consulta de cartera",true);
             if(kind.equals("clients"))action(pendingCreate==null?"Registrar cliente":"Revisar alta pendiente",true,()->clientForm(null,cursor));
+            if(kind.equals("visits"))action(pendingVisit==null?"Registrar visita":"Revisar visita pendiente",true,()->beginVisit(cursor));
             if(records.length()==0)body.addView(text("No hay expedientes asignados en esta página.",15,MUTED,false));
             for(int i=0;i<records.length();i++){
                 JSONObject record=records.getJSONObject(i);showRow(kind,record,cursor);
@@ -177,7 +180,7 @@ public final class CoreV2Activity extends Activity {
         row.addView(text(title(kind,record),16,INK,true));gap(row,4);
         TextView description=text(subtitle(kind,record),13,MUTED,false);description.setMaxLines(2);row.addView(description);
         row.setFocusable(true);row.setClickable(true);
-        row.setOnClickListener(v->{if(!busy){if(kind.equals("clients"))openClient(record.optString("id"),cursor);else detail(kind,record,cursor);}});
+        row.setOnClickListener(v->{if(!busy){if(kind.equals("clients"))openClient(record.optString("id"),cursor);else if(kind.equals("visits"))openVisit(record.optString("id"),cursor);else detail(kind,record,cursor);}});
         body.addView(row,new LinearLayout.LayoutParams(-1,-2));rule();
     }
     private void openClient(String id,String cursor){
@@ -202,6 +205,7 @@ public final class CoreV2Activity extends Activity {
             if(val.isEmpty())continue;
             body.addView(text(f[1],13,MUTED,true));gap(body,5);body.addView(text(val,16,INK,false));gap(body,17);
         }
+        if(kind.equals("visits")&&record.optJSONObject("sheet")!=null){String summary=record.optJSONObject("sheet").optString("summary","");if(!summary.isEmpty()){body.addView(text("Hoja de visita",13,MUTED,true));body.addView(text(summary,16,INK,false));gap(body,14);}}
         action("Volver a la cartera",false,()->load(cursor));
         action("Cerrar sesión",false,this::logout);
     }
@@ -283,11 +287,104 @@ public final class CoreV2Activity extends Activity {
             detail("clients",saved.getJSONObject("item"),cursor);
         });
     }
+    private void beginVisit(String cursor){
+        if(pendingVisit!=null){
+            frame("Visita pendiente","No se confirmó la respuesta. Conservá la misma solicitud para no duplicar la visita.",true);
+            action("Reintentar registro",true,()->submitVisit(cursor));
+            action("Volver a visitas",false,()->load(cursor));
+            action("Descartar referencia",false,()->new AlertDialog.Builder(this).setTitle("Descartar referencia")
+                .setMessage("La visita podría estar guardada. Consultá el historial antes de crear otra.")
+                .setNegativeButton("Conservar",null).setPositiveButton("Descartar",(d,w)->{pendingVisit=null;pendingVisitKey="";load("");}).show());
+            return;
+        }
+        pickVisitLink("clients","",cursor,null);
+    }
+    private void pickVisitLink(String kind,String after,String cursor,JSONObject client){
+        frame(kind.equals("clients")?"Elegir cliente":"Elegir inmueble",kind.equals("clients")?"Seleccioná un cliente de tu cartera.":client.optString("name"),true);
+        action("Cancelar",false,()->load(cursor));
+        task("Consultando cartera…",()->api.page(kind,after),result->{
+            JSONArray items=result.getJSONArray("items");
+            frame(kind.equals("clients")?"Elegir cliente":"Elegir inmueble",kind.equals("clients")?"Seleccioná un cliente de tu cartera.":client.optString("name"),true);
+            if(items.length()==0)body.addView(text("No hay registros asignados en esta página.",14,MUTED,false));
+            for(int i=0;i<items.length();i++){
+                JSONObject item=items.getJSONObject(i);
+                LinearLayout row=column();row.setPadding(0,dp(14),0,dp(14));
+                row.addView(text(title(kind,item),16,INK,true));row.addView(text(subtitle(kind,item),13,MUTED,false));
+                row.setFocusable(true);row.setClickable(true);
+                row.setOnClickListener(v->{if(!busy){if(kind.equals("clients"))pickVisitLink("properties","",cursor,item);else visitForm(null,client,item,cursor);}});
+                body.addView(row);rule();
+            }
+            gap(body,14);
+            if(!result.isNull("nextCursor"))action("Ver más",true,()->pickVisitLink(kind,result.optString("nextCursor"),cursor,client));
+            if(!after.isEmpty())action("Primera página",false,()->pickVisitLink(kind,"",cursor,client));
+            action("Cancelar",false,()->load(cursor));
+        });
+    }
+    private void openVisit(String id,String cursor){
+        task("Consultando visita…",()->api.visit(id),result->visitForm(result,null,null,cursor));
+    }
+    private void visitForm(JSONObject envelope,JSONObject client,JSONObject property,String cursor){
+        boolean edit=envelope!=null;
+        JSONObject item=edit?envelope.optJSONObject("item"):new JSONObject();
+        if(item==null){error(null);return;}
+        String id=item.optString("id");long revision=edit?envelope.optLong("revision",0):0;
+        if(edit&&(!"Borrador".equals(item.optString("status"))||!item.isNull("sheet")||!value(item,"audioId").isEmpty()||!value(item,"transcriptionJobId").isEmpty())){
+            detail("visits",item,cursor);return;
+        }
+        frame(edit?"Editar visita":"Registrar visita",edit?"Borrador de visita":client.optString("name")+" · "+property.optString("title"),true);
+        // Use explicit Bolivia civil time, not the device's potentially different timezone.
+        java.util.TimeZone tz=java.util.TimeZone.getTimeZone("America/La_Paz");
+        java.text.SimpleDateFormat fmt=new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm",java.util.Locale.US);
+        fmt.setTimeZone(tz);fmt.setLenient(false);
+        java.util.Calendar date=java.util.Calendar.getInstance(tz);
+        if(edit){
+            String old=value(item,"date");
+            try{if(old.length()<16)throw new java.text.ParseException("Fecha",0);
+                date.setTime(fmt.parse(old.substring(0,16)));
+            }catch(Exception e){error("Fecha existente incompatible. Consultá a gerencia.");action("Volver",false,()->load(cursor));return;}
+        }
+        TextView dateText=text(fmt.format(date.getTime()).replace("T"," · "),17,INK,true);
+        body.addView(dateText);gap(body,8);
+        boolean[] dateChanged={false};
+        Runnable paint=()->{dateChanged[0]=true;dateText.setText(fmt.format(date.getTime()).replace("T"," · "));};
+        action("Elegir fecha",false,()->new android.app.DatePickerDialog(this,(v,y,m,d)->{date.set(y,m,d);paint.run();},date.get(java.util.Calendar.YEAR),date.get(java.util.Calendar.MONTH),date.get(java.util.Calendar.DAY_OF_MONTH)).show());
+        action("Elegir hora",false,()->new android.app.TimePickerDialog(this,(v,h,m)->{date.set(java.util.Calendar.HOUR_OF_DAY,h);date.set(java.util.Calendar.MINUTE,m);paint.run();},date.get(java.util.Calendar.HOUR_OF_DAY),date.get(java.util.Calendar.MINUTE),true).show());
+        EditText notes=contactField("Notas de la conversación",value(item,"transcript"),10000,true,InputType.TYPE_CLASS_TEXT);
+        body.addView(text("Hora de Bolivia. Este borrador no se confirma ni se envía a inteligencia artificial.",13,MUTED,false));gap(body,14);
+        action("Guardar borrador",true,()->{
+            try{
+                JSONObject data=new JSONObject();
+                if(!edit||dateChanged[0])data.put("date",fmt.format(date.getTime()));
+                if(!edit||!notes.getText().toString().equals(value(item,"transcript")))data.put("transcript",notes.getText().toString());
+                if(edit&&data.length()==0){status.setText("No hay cambios por guardar.");return;}
+                if(edit)task("Guardando visita…",()->api.editVisit(id,revision,data),saved->detail("visits",saved.getJSONObject("item"),cursor));
+                else{
+                    data.put("clientId",client.getString("id")).put("propertyId",property.getString("id"));
+                    pendingVisit=data;pendingVisitKey=java.util.UUID.randomUUID().toString();submitVisit(cursor);
+                }
+            }catch(JSONException e){error("Revisá los datos de la visita.");}
+        });
+        if(edit)action("Recargar versión del servidor",false,()->new AlertDialog.Builder(this).setTitle("Recargar visita")
+            .setMessage("Se descartarán las notas que no guardaste.").setNegativeButton("Cancelar",null)
+            .setPositiveButton("Recargar",(d,w)->openVisit(id,cursor)).show());
+        action("Volver a visitas",false,()->load(cursor));
+    }
+    private void submitVisit(String cursor){
+        if(pendingVisit==null||pendingVisitKey.isEmpty())return;
+        final JSONObject data=pendingVisit;final String key=pendingVisitKey;
+        frame("Guardando visita","Se conserva la referencia hasta confirmar la respuesta.",true);
+        action("Reintentar registro",true,()->submitVisit(cursor));
+        action("Volver a visitas",false,()->load(cursor));
+        task("Guardando borrador…",()->api.createVisit(data,key),saved->{
+            pendingVisit=null;pendingVisitKey="";
+            detail("visits",saved.getJSONObject("item"),cursor);
+        });
+    }
     private void logout(){
         if(busy)return;
-        if(pendingCreate!=null){new AlertDialog.Builder(this).setTitle("Alta sin confirmar")
-            .setMessage("Si cerrás sesión perderás la referencia de reintento. El cliente podría estar registrado. Revisá la cartera antes de volver a crearlo.")
-            .setNegativeButton("Conservar sesión",null).setPositiveButton("Cerrar sesión",(d,w)->{pendingCreate=null;pendingKey="";logout();}).show();return;}
+        if(pendingCreate!=null||pendingVisit!=null){new AlertDialog.Builder(this).setTitle("Registro sin confirmar")
+            .setMessage("Si cerrás sesión perderás las referencias de reintento. Los registros podrían estar guardados. Revisá la cartera y las visitas antes de repetirlos.")
+            .setNegativeButton("Conservar sesión",null).setPositiveButton("Cerrar sesión",(d,w)->{pendingCreate=null;pendingKey="";pendingVisit=null;pendingVisitKey="";logout();}).show();return;}
         // Hide information immediately. A network failure cannot keep data visible.
         profile=null;recheck=false;frame("Cerrando sesión","Eliminando el acceso local.",false);
         busy=true;
