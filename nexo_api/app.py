@@ -569,6 +569,29 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             except DatabaseUnavailable:
                 return error(503,'Datos temporalmente no disponibles')
 
+        from .transcription_queue import transcription_request
+
+        def execute_transcription(rid,request,**kwargs):
+            if not basic_allowed(request): return error(401,'Acceso no autorizado')
+            pool=app.state.pg_pool
+            if pool is None: return error(503,'Datos temporalmente no disponibles')
+            try:
+                item,status=transcription_request(pool,request.headers,rid,**kwargs)
+                return JSONResponse(item,status_code=status)
+            except accounts.AccessError as exc: return error(exc.status,str(exc))
+            except ValueError: return error(400,'Datos inválidos')
+            except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+        @app.post('/api/v2/crm/visits/{rid}/transcription-jobs')
+        async def enqueue_transcription(rid: str,request: Request):
+            body=await mutation_body(request)
+            if isinstance(body,JSONResponse): return body
+            return await run_in_threadpool(execute_transcription,rid,request,payload=body)
+
+        @app.get('/api/v2/crm/visits/{rid}/transcription-jobs/{job_id}')
+        def read_transcription(rid: str,job_id: str,request: Request):
+            return execute_transcription(rid,request,job_id=job_id)
+
         @app.post('/api/v2/crm/visits/{rid}/analysis-jobs')
         async def enqueue_analysis(rid: str,request: Request):
             body=await mutation_body(request)

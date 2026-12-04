@@ -155,6 +155,55 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual((await http.post(visit+'/audio',headers=auth('u'),json=link_body)).json(),linked.json())
                     self.assertEqual((await http.post(reserve_audio,headers={**audio_headers,'Idempotency-Key':'qa-audio-visit-0002'},json=metadata)).status_code,409)
                     self.assertEqual((await http.patch(visit,headers=auth('u'),json={'revision':3,'patch':{'transcript':'Overwrite'}})).status_code,409)
+                    transcriptions=visit+'/transcription-jobs'
+                    self.assertEqual((await http.post(transcriptions,headers=auth('u'),json={'revision':3})).status_code,403)
+                    with psycopg.connect(DSN) as owner:
+                        owner.execute("INSERT INTO nexo.transcription_plans VALUES('a',true,'gpt-4o-mini-transcribe',10,1000000)")
+                    denied=await http.post(transcriptions,headers=auth('v'),json={'revision':3})
+                    self.assertEqual(denied.status_code,404,denied.text)
+                    enqueued=await http.post(transcriptions,headers=auth('u'),json={'revision':3})
+                    self.assertEqual(enqueued.status_code,202,enqueued.text)
+                    jid=enqueued.json()['id']
+                    repeated=await http.post(transcriptions,headers=auth('u'),json={'revision':3})
+                    self.assertEqual(repeated.status_code,200,repeated.text)
+                    self.assertEqual(repeated.json()['id'],jid)
+                    from nexo_api.transcription_worker import run_once,claim
+                    provider_dsn=make_conninfo(DSN,user='nexo_provider_test',password='ci-only-provider-password')
+                    sent=[]
+                    async def mock_transcribe(job,source,**kwargs):
+                        sent.append(source.read())
+                        return 'El cliente necesita tres dormitorios.'
+                    def cycle():
+                        with psycopg.connect(provider_dsn,autocommit=True) as conn:
+                            return run_once(conn,store=store,api_key='fixture-provider-key',transcriber=mock_transcribe)
+                    self.assertEqual(await asyncio.to_thread(cycle),'succeeded')
+                    self.assertEqual(await asyncio.to_thread(cycle),'idle')
+                    self.assertEqual(sent,[audio])
+                    read_job=await http.get(transcriptions+'/'+jid,headers=auth('u'))
+                    self.assertEqual(read_job.json()['text'],'El cliente necesita tres dormitorios.')
+                    self.assertEqual((await http.get(transcriptions+'/'+jid,headers=auth('v'))).status_code,404)
+                    # Another audio with a lost worker lease must become terminal, never replayed.
+                    visit_b='/api/v2/crm/visits/visit-b'
+                    self.assertEqual((await http.post(visit_b+'/recording-consent',headers=auth('u'),json={'revision':1,'consent':True})).status_code,200)
+                    reserve_b=await http.post(root+'/records/visit-b/uploads',headers={**auth('u'),'Idempotency-Key':'qa-audio-visit-b-001'},json=metadata)
+                    self.assertEqual(reserve_b.status_code,201,reserve_b.text)
+                    aid_b=reserve_b.json()['id']
+                    self.assertEqual((await put(root+'/uploads/'+aid_b,payload=audio,mime='audio/mp4')).status_code,200)
+                    self.assertEqual((await http.post(visit_b+'/audio',headers=auth('u'),json={'revision':2,'uploadId':aid_b})).status_code,200)
+                    job_b=await http.post(visit_b+'/transcription-jobs',headers=auth('u'),json={'revision':3})
+                    self.assertEqual(job_b.status_code,202,job_b.text)
+                    jid_b=job_b.json()['id']
+                    with psycopg.connect(provider_dsn,autocommit=True) as conn:
+                        self.assertEqual(claim(conn)['id'],jid_b)
+                    with psycopg.connect(DSN) as owner:
+                        owner.execute("UPDATE nexo.transcription_jobs SET deadline=clock_timestamp()-interval '1 second' WHERE id=%s",(jid_b,))
+                    self.assertEqual((await http.get(visit_b+'/transcription-jobs/'+jid_b,headers=auth('u'))).json()['status'],'unknown')
+                    self.assertEqual(await asyncio.to_thread(cycle),'idle')
+                    self.assertEqual(await asyncio.to_thread(cycle),'idle')
+                    self.assertEqual(sent,[audio])
+                    self.assertEqual((await http.post(visit_b+'/transcription-jobs',headers=auth('u'),json={'revision':3})).json()['status'],'unknown')
+                    with psycopg.connect(DSN) as owner:
+                        self.assertEqual(owner.execute("SELECT calls,bytes FROM nexo.transcription_usage WHERE workspace_id='a'").fetchone(),(2,2*len(audio)))
                     transfer=await http.post('/api/v2/crm/clients/c/assignment',headers=auth('m'),json={'revision':2,'advisorId':'v'})
                     self.assertEqual(transfer.status_code,200,transfer.text)
                     self.assertEqual((await http.get(url,headers=auth('u'))).status_code,404)
