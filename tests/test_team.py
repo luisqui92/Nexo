@@ -100,6 +100,39 @@ class TeamAccess(unittest.TestCase):
         self.assertEqual(cfg['role'],'advisor');self.assertIsNone(cfg['transcriptionSetup'])
         self.assertEqual(request('POST','/api/files?recordId='+self.property['id'],raw=b'doc',mime='text/plain',cookie=self.ca)['status'],403)
 
+    def test_native_agent_login_and_server_permissions(self):
+        path='/api/auth/agent-login'
+        denied=request('POST',path,{'username':'admin','password':'unit-test-password'},cookie='')
+        self.assertEqual(denied['status'],403)
+        self.assertFalse(any(k=='Set-Cookie' for k,v in denied['headers']))
+        with server.db() as conn:
+            conn.execute("INSERT INTO workspaces VALUES('solo-native','Solo','independent',1,0,'2026-10-01')")
+            accounts.create_user(conn,{'username':'solo-native','name':'Solo','password':'unit-test-password'},'advisor','2026-10-01','solo-native','independent')
+        try:
+            solo=request('POST',path,{'username':'solo-native','password':'unit-test-password'},cookie='')
+            self.assertEqual(solo['status'],403)
+            self.assertFalse(any(k=='Set-Cookie' for k,v in solo['headers']))
+            allowed=request('POST',path,{'username':'ana','password':'unit-test-password'},cookie='')
+            self.assertEqual(allowed['status'],200,allowed)
+            token=self.cookie(allowed)
+            for method,endpoint,body in [
+                ('GET','/api/users',{}),('GET','/api/export',{}),
+                ('POST','/api/assign',{'kind':'clients','id':self.client['id'],'advisorId':self.b['id']}),
+                ('PATCH','/api/properties/'+self.property['id'],{'price':1}),
+                ('POST','/api/ai-settings',{'provider':'openai','key':'unused-test-key'}),
+            ]:
+                self.assertEqual(request(method,endpoint,body,cookie=token)['status'],403,endpoint)
+            own=self.create('clients',{'name':'Cliente nativo','role':'Comprador','currency':'BOB','needs':[],'zones':[]},token)
+            self.assertEqual(own['advisorId'],self.a['id'])
+            self.assertEqual(request('GET','/api/clients/'+own['id'],cookie=self.cb)['status'],404)
+            request('PATCH','/api/users/'+self.a['id'],{'active':False})
+            self.assertEqual(request('GET','/api/state',cookie=token)['status'],401)
+        finally:
+            with server.db() as conn:
+                conn.execute("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE workspace_id='solo-native')")
+                conn.execute("DELETE FROM users WHERE workspace_id='solo-native'")
+                conn.execute("DELETE FROM workspaces WHERE id='solo-native'")
+
     def test_visit_confirmation_and_transfer_preserve_authorship(self):
         v=self.visit()
         self.assertEqual(v['advisor'],'Ana Asesora');self.assertEqual(v['recordedById'],self.a['id'])

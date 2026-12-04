@@ -372,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
                 if marketplace.route(self,conn,method,path,query): return
                 if path=='/api/auth/me' and method=='GET':
                     return self.reply(200,{'initialized':accounts.has_users(conn),'user':self.current_user,'teamSupported':True})
-                if path in ('/api/auth/setup','/api/auth/login') and method=='POST':
+                if path in ('/api/auth/setup','/api/auth/login','/api/auth/agent-login') and method=='POST':
                     body=self.body()
                     if not isinstance(body,dict): raise ValueError('Datos inválidos')
                     if path.endswith('/setup'):
@@ -384,6 +384,8 @@ class Handler(BaseHTTPRequestHandler):
                     else:
                         user,error,status=accounts.login(conn,body,getattr(self,'client_address',('127.0.0.1',0))[0])
                         if error: return self.reply(status,{'error':error})
+                        if path=='/api/auth/agent-login' and (user['role']!='advisor' or user.get('workspaceKind')!='agency'):
+                            return self.reply(403,{'error':'Nexo Agente requiere una cuenta de asesor de inmobiliaria. Usá el acceso web correspondiente.'})
                     token=accounts.session(conn,user['id'])
                     self.response_headers.append(('Set-Cookie',accounts.cookie(token,os.environ.get('NEXO_HTTPS')=='1')))
                     return self.reply(201 if path.endswith('/setup') else 200,{'user':user})

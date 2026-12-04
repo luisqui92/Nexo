@@ -167,9 +167,9 @@ public final class MainActivity extends Activity {
             String u=user.getText().toString().trim(),p=pass.getText().toString();
             if(u.isEmpty()||p.isEmpty()){notice("Ingresá usuario y contraseña.");return;}
             pass.setText("");
-            job("Conectando…",()->{JSONObject auth=request("POST","/api/auth/login",obj("username",u,"password",p));
+            job("Conectando…",()->{JSONObject auth=request("POST","/api/auth/agent-login",obj("username",u,"password",p));
                 JSONObject identity=auth.getJSONObject("user");
-                if(!"advisor".equals(identity.optString("role"))){
+                if(!"advisor".equals(identity.optString("role"))||!"agency".equals(identity.optString("workspaceKind"))){
                     try{request("POST","/api/auth/logout",obj());}finally{cookie="";}
                     throw new ApiError("Esta aplicación es para agentes. Gerencia utiliza la web.");
                 }
@@ -209,7 +209,8 @@ public final class MainActivity extends Activity {
             action(content,"Cerrar sesión",false,()->job("Cerrando sesión…",()->{try{return request("POST","/api/auth/logout",obj());}finally{cookie="";}},r->{profile=new JSONObject();state=new JSONObject();login();}));
         }else{
             String key=where.equals("Clientes")?"clients":where.equals("Inmuebles")?"properties":"visits";
-            frame(true,where,"Cartera asignada · "+rows(key).length()+" registros");
+            frame(true,where,key.equals("visits")?"Historial de tus conversaciones":"Tu cartera asignada");
+            if(key.equals("clients"))action(content,"Registrar cliente",true,this::newClient);
             action(content,where.equals("Visitas")?"Nueva visita":"Actualizar",where.equals("Visitas"),where.equals("Visitas")?this::newVisit:()->refresh(where));
             for(int i=0;i<rows(key).length();i++){
                 JSONObject r=rows(key).optJSONObject(i);if(r==null)continue;
@@ -219,6 +220,28 @@ public final class MainActivity extends Activity {
             }
             if(rows(key).length()==0)content.addView(text("Todavía no hay registros asignados.",14,MUTED,false));
         }
+    }
+    private void newClient(){
+        page="Clientes";frame(true,"Nuevo cliente","El expediente quedará en tu cartera.");
+        EditText fullName=field(content,"Nombre y apellido","",false,false);
+        EditText phone=field(content,"Teléfono","",false,false);phone.setInputType(InputType.TYPE_CLASS_PHONE);
+        content.addView(text("Tipo de cliente",13,MUTED,true));space(content,6);
+        String[] roles={"Comprador","Propietario","Inquilino","Inversor"};
+        Spinner type=new Spinner(this);type.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,roles));
+        content.addView(type,new LinearLayout.LayoutParams(-1,dp(54)));space(content,14);
+        content.addView(text("Moneda de referencia",13,MUTED,true));space(content,6);
+        String[] currencies={"USD","BOB"};
+        Spinner currency=new Spinner(this);currency.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,currencies));
+        content.addView(currency,new LinearLayout.LayoutParams(-1,dp(54)));space(content,14);
+        EditText notes=field(content,"Notas","",false,true);
+        action(content,"Guardar cliente",true,()->{
+            String n=fullName.getText().toString().trim(),tel=phone.getText().toString().trim(),note=notes.getText().toString().trim();
+            String role=roles[type.getSelectedItemPosition()],money=currencies[currency.getSelectedItemPosition()];
+            if(n.isEmpty()||n.length()>120||tel.length()>40||note.length()>4000){notice("Revisá el nombre, teléfono y notas.");return;}
+            job("Guardando expediente…",()->request("POST","/api/clients",obj("name",n,"phone",tel,"role",role,"currency",money,
+                "notes",note,"needs",new JSONArray(),"zones",new JSONArray())),r->refresh("Clientes"));
+        });
+        action(content,"Cancelar",false,()->show("Clientes"));
     }
     private void detail(JSONObject r,String key){
         frame(true,r.optString(key.equals("clients")?"name":"title"),key.equals("clients")?"Ficha del cliente":"Ficha del inmueble");
@@ -239,10 +262,14 @@ public final class MainActivity extends Activity {
         if(rows("clients").length()==0||rows("properties").length()==0){notice("Gerencia debe asignarte un cliente y un inmueble.");return;}
         page="Visitas";frame(true,"Nueva visita","Seleccioná el cliente y el inmueble.");
         Spinner c=choices("clients","Cliente","name"),p=choices("properties","Inmueble","title");
-        action(content,"Crear visita",true,()->job("Creando visita…",()->request("POST","/api/visits",
-            obj("clientId",rows("clients").getJSONObject(c.getSelectedItemPosition()).getString("id"),
-            "propertyId",rows("properties").getJSONObject(p.getSelectedItemPosition()).getString("id"),
-            "date",new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.US).format(new Date()),"transcript","")),this::openVisit));
+        action(content,"Crear visita",true,()->{
+            int ci=c.getSelectedItemPosition(),pi=p.getSelectedItemPosition();
+            if(ci<0||pi<0){notice("Elegí el cliente y el inmueble.");return;}
+            String clientId=rows("clients").optJSONObject(ci).optString("id");
+            String propertyId=rows("properties").optJSONObject(pi).optString("id");
+            job("Creando visita…",()->request("POST","/api/visits",obj("clientId",clientId,"propertyId",propertyId,
+                "date",new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.US).format(new Date()),"transcript","")),this::openVisit);
+        });
     }
     private void openVisit(JSONObject v){
         page="Visitas";visit=v;sheet=v.optJSONObject("sheet");
