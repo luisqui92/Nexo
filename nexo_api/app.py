@@ -371,6 +371,16 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             def manager_inquiries(request: Request,limit: int=25,after: str=''):
                 return market(request,'inbox',limit=limit,after=after)
 
+            @app.get('/api/v2/marketplace/manage/inquiries/{rid}/candidates')
+            def inquiry_candidates(rid: str,request: Request,limit: int=25,after: str=''):
+                return market(request,'candidates',rid=rid,limit=limit,after=after)
+
+            @app.post('/api/v2/marketplace/manage/inquiries/{rid}/review')
+            async def review_inquiry(rid: str,request: Request):
+                body=await mutation_body(request,max_bytes=4096)
+                if isinstance(body,JSONResponse): return body
+                return await run_in_threadpool(market,request,'review',rid=rid,body=body)
+
         @app.post('/api/v2/crm/clients')
         async def add_client(request: Request):
             if not basic_allowed(request):

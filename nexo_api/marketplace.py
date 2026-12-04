@@ -17,7 +17,7 @@ def call(pool,headers,action,**kw):
     if not public and (not token or len(token)>256): raise accounts.AccessError('Iniciá sesión para abrir tu panel.',401)
     rid=kw.get('rid')
     if rid is not None and (not isinstance(rid,str) or not ID.fullmatch(rid)): raise accounts.AccessError('Registro no encontrado',404)
-    if action in ('catalog','inbox'):
+    if action in ('catalog','inbox','candidates'):
         limit,after=crm_repository.page_parameters({'limit':[str(kw.get('limit',25))],'after':[kw.get('after','')]})
     if action=='catalog':
         filters=kw.get('filters',{})
@@ -33,6 +33,11 @@ def call(pool,headers,action,**kw):
         else:
             if set(data)-{'status','city','description','confirmPublication'} or not all(isinstance(data.get(k),str) and '\x00' not in data[k] for k in ('city','description')): raise ValueError('Datos inválidos')
             if not 1<=len(data['city'].strip())<=100 or len(data['description'])>4000: raise ValueError('Datos inválidos')
+    if action=='review':
+        b=kw['body']
+        if set(b)!={'revision','review'} or type(b['revision']) is not int or not 1<=b['revision']<2**63-1 or not isinstance(b['review'],dict): raise ValueError('Revisión inválida')
+        data=b['review']
+        if data.get('action') not in ('create','link','discard'): raise ValueError('Acción inválida')
     if action=='inquiry':
         b=kw['body']; key=kw.get('key')
         if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,128}',key): raise ValueError('Idempotency-Key inválida')
@@ -52,6 +57,8 @@ def call(pool,headers,action,**kw):
             elif action=='get': query,args='SELECT nexo.manager_listing(%s,%s)',(th,rid)
             elif action=='save': query,args='SELECT nexo.manage_listing(%s,%s,%s,%s,%s)',(th,rid,b['propertyRevision'],b['revision'],Jsonb(data))
             elif action=='inbox': query,args='SELECT nexo.manager_inquiries(%s,%s,%s)',(th,after,limit)
+            elif action=='candidates': query,args='SELECT nexo.inquiry_candidates(%s,%s,%s,%s)',(th,rid,after,limit)
+            elif action=='review': query,args='SELECT nexo.review_inquiry(%s,%s,%s,%s)',(th,rid,b['revision'],Jsonb(data))
             else: raise ValueError('Acción inválida')
             return conn.execute(query,args).fetchone()[0]
     except psycopg.Error as exc:

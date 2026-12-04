@@ -22,7 +22,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql','0028_marketplace.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql','0027_client_preferences.sql','0028_marketplace.sql','0029_inquiry_review.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
@@ -222,6 +222,50 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 bh={'Cookie':other.headers['set-cookie'].split(';',1)[0]}
                 self.assertEqual((await c.get(inbox,headers=bh)).json()['items'],[])
                 self.assertEqual((await c.get(manage+'p1',headers=bh)).status_code,404)
+                inquiry_id=own.json()['items'][0]['id']
+                self.assertEqual(own.json()['items'][0]['revision'],1)
+                review=inbox+'/'+inquiry_id+'/review'
+                candidates=inbox+'/'+inquiry_id+'/candidates'
+                create={'revision':1,'review':{'action':'create','advisorId':'ana','role':'Comprador','currency':'BOB'}}
+                self.assertEqual((await c.get(candidates,headers=mh)).json()['items'],[])
+                self.assertEqual((await c.get(candidates,headers=auth)).status_code,403)
+                self.assertEqual((await c.get(candidates,headers=bh)).status_code,404)
+                self.assertEqual((await c.post(review,headers=auth,json=create)).status_code,403)
+                self.assertEqual((await c.post(review,headers=bh,json=create)).status_code,404)
+                self.assertEqual((await c.post(review,headers=mh,json={**create,'review':{**create['review'],'advisorId':'other'}})).status_code,400)
+                converted=await c.post(review,headers=mh,json=create)
+                self.assertEqual(converted.status_code,200,converted.text)
+                conversion=converted.json()
+                self.assertEqual((conversion['status'],conversion['revision']),('Convertida',2))
+                cid=conversion['clientId']
+                self.assertEqual((await c.post(review,headers=mh,json=create)).json(),conversion)
+                self.assertEqual((await c.post(review,headers=mh,json={'revision':1,'review':{'action':'discard'}})).status_code,409)
+                customer=await c.get(url+'/'+cid,headers=auth)
+                self.assertEqual(customer.status_code,200,customer.text)
+                self.assertEqual(customer.json()['item']['phone'],lead['phone'])
+                self.assertEqual(customer.json()['item']['advisorId'],'ana')
+                self.assertEqual((await c.get(url+'/'+cid,headers=bh)).status_code,404)
+                self.assertEqual((await c.post(lead_url,headers={'Idempotency-Key':'fixture-public-inquiry-0002'},json=lead)).status_code,200)
+                leads=(await c.get(inbox,headers=mh)).json()['items']
+                next_id=next(x['id'] for x in leads if x['status']=='Nueva')
+                next_review=inbox+'/'+next_id+'/review'
+                same=(await c.get(inbox+'/'+next_id+'/candidates',headers=mh)).json()['items']
+                self.assertEqual([x['id'] for x in same],[cid])
+                self.assertEqual((await c.post(next_review,headers=mh,json=create)).status_code,409)
+                self.assertEqual((await c.post(next_review,headers=mh,json={'revision':1,'review':{'action':'link','clientId':'c3'}})).status_code,404)
+                self.assertEqual((await c.post(next_review,headers=mh,json={'revision':1,'review':{'action':'link','clientId':'c1'}})).status_code,409)
+                linked=await c.post(next_review,headers=mh,json={'revision':1,'review':{'action':'link','clientId':cid}})
+                self.assertEqual(linked.status_code,200,linked.text)
+                self.assertEqual(linked.json()['clientId'],cid)
+                self.assertEqual((await c.get(url+'/'+cid,headers=auth)).json(),customer.json())
+                self.assertEqual((await c.post(lead_url,headers={'Idempotency-Key':'fixture-public-inquiry-0003'},json=lead)).status_code,200)
+                third=next(x['id'] for x in (await c.get(inbox,headers=mh)).json()['items'] if x['status']=='Nueva')
+                discarded=await c.post(inbox+'/'+third+'/review',headers=mh,json={'revision':1,'review':{'action':'discard'}})
+                self.assertEqual(discarded.status_code,200,discarded.text)
+                self.assertEqual(discarded.json()['status'],'Descartada')
+                self.assertIsNone(discarded.json()['clientId'])
+                with psycopg.connect(DSN) as owner:
+                    self.assertEqual(owner.execute("SELECT count(*) FROM nexo.records WHERE kind='clients' AND workspace_id='a' AND body->>'phone'=%s",(lead['phone'],)).fetchone()[0],1)
                 paused=await c.put(manage+'p1',headers=mh,json={'propertyRevision':1,'revision':1,'publication':{'status':'paused'}})
                 self.assertEqual(paused.status_code,200,paused.text)
                 self.assertEqual((await c.get(catalog+'/'+pid)).status_code,404)
