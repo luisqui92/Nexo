@@ -182,6 +182,43 @@ class MediaTransfer(unittest.IsolatedAsyncioTestCase):
                     read_job=await http.get(transcriptions+'/'+jid,headers=auth('u'))
                     self.assertEqual(read_job.json()['text'],'El cliente necesita tres dormitorios.')
                     self.assertEqual((await http.get(transcriptions+'/'+jid,headers=auth('v'))).status_code,404)
+                    analysis_url=visit+'/analysis-jobs'
+                    confirm_body={'revision':3,'sheet':{'summary':'Tres dormitorios'}}
+                    self.assertEqual((await http.post(analysis_url,headers=auth('u'),json={'revision':3})).status_code,409)
+                    self.assertEqual((await http.post(visit+'/confirm',headers=auth('u'),json=confirm_body)).status_code,409)
+                    review_url=transcriptions+'/'+jid+'/review'
+                    review={'revision':3,'text':'El cliente busca tres dormitorios y jardín.','reviewed':True}
+                    self.assertEqual((await http.post(review_url,headers=auth('v'),json=review)).status_code,404)
+                    self.assertEqual((await http.post(review_url,headers=auth('u'),json={**review,'reviewed':False})).status_code,400)
+                    self.assertEqual((await http.post(review_url,headers=auth('u'),json={**review,'revision':2})).status_code,409)
+                    reviewed=await http.post(review_url,headers=auth('u'),json=review)
+                    self.assertEqual(reviewed.status_code,200,reviewed.text)
+                    self.assertEqual(reviewed.json()['revision'],4)
+                    self.assertEqual(reviewed.json()['item']['audioId'],aid)
+                    self.assertEqual(reviewed.json()['item']['transcript'],review['text'])
+                    self.assertEqual((await http.post(review_url,headers=auth('u'),json=review)).json(),reviewed.json())
+                    self.assertEqual((await http.get(transcriptions+'/'+jid,headers=auth('u'))).json()['text'],'El cliente necesita tres dormitorios.')
+                    with psycopg.connect(DSN) as owner:
+                        owner.execute("INSERT INTO nexo.ai_provider_plans VALUES('a',true,'openai','fixture-model',4000,1000,1000,1000000,1000000)")
+                    analysis=await http.post(analysis_url,headers=auth('u'),json={'revision':4,'mode':'provider'})
+                    self.assertEqual(analysis.status_code,202,analysis.text)
+                    from nexo_api.provider_worker import claim_provider,finish_provider
+                    with psycopg.connect(provider_dsn,autocommit=True) as conn:
+                        sheet_job=claim_provider(conn)
+                        self.assertEqual(sheet_job['id'],analysis.json()['id'])
+                        self.assertEqual(sheet_job['transcript'],review['text'])
+                        self.assertTrue(finish_provider(conn,sheet_job,result={'summary':'Tres dormitorios y jardín'},input_tokens=100,output_tokens=20))
+                    generated=await http.get(analysis_url+'/'+analysis.json()['id'],headers=auth('u'))
+                    self.assertEqual(generated.json()['result'],{'summary':'Tres dormitorios y jardín'})
+                    self.assertEqual((await http.post(visit+'/confirm',headers=auth('u'),json=confirm_body)).status_code,409)
+                    confirmed=await http.post(visit+'/confirm',headers=auth('u'),json={'revision':4,'sheet':generated.json()['result']})
+                    self.assertEqual(confirmed.status_code,200,confirmed.text)
+                    self.assertEqual(confirmed.json()['item']['status'],'Confirmada')
+                    self.assertEqual(confirmed.json()['item']['audioId'],aid)
+                    self.assertEqual(confirmed.json()['item']['reviewedTranscriptionId'],jid)
+                    self.assertEqual((await http.post(review_url,headers=auth('u'),json={**review,'revision':5})).status_code,409)
+                    self.assertEqual((await http.get(transcriptions+'/'+jid,headers=auth('u'))).json()['text'],'El cliente necesita tres dormitorios.')
+                    self.assertEqual((await http.get(audio_url+'/content',headers=auth('u'))).content,audio)
                     # Another audio with a lost worker lease must become terminal, never replayed.
                     visit_b='/api/v2/crm/visits/visit-b'
                     self.assertEqual((await http.post(visit_b+'/recording-consent',headers=auth('u'),json={'revision':1,'consent':True})).status_code,200)

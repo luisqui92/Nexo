@@ -277,7 +277,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         def read_client(rid: str, request: Request):
             return execute_client(request, rid)
 
-        async def mutation_body(request):
+        async def mutation_body(request,max_bytes=16384):
             origin = request.headers.get('Origin')
             if origin and origin != f'{request.url.scheme}://{request.url.netloc}':
                 return error(403, 'Origen no autorizado')
@@ -285,7 +285,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                 return error(415, 'Formato no permitido')
             raw = bytearray()
             async for chunk in request.stream():
-                if len(raw) + len(chunk) > 16384:
+                if len(raw) + len(chunk) > max_bytes:
                     return error(413, 'Solicitud demasiado grande')
                 raw.extend(chunk)
             try:
@@ -587,6 +587,12 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             body=await mutation_body(request)
             if isinstance(body,JSONResponse): return body
             return await run_in_threadpool(execute_transcription,rid,request,payload=body)
+
+        @app.post('/api/v2/crm/visits/{rid}/transcription-jobs/{job_id}/review')
+        async def review_transcription(rid: str,job_id: str,request: Request):
+            body=await mutation_body(request,max_bytes=65536)
+            if isinstance(body,JSONResponse): return body
+            return await run_in_threadpool(execute_transcription,rid,request,job_id=job_id,payload=body,review=True)
 
         @app.get('/api/v2/crm/visits/{rid}/transcription-jobs/{job_id}')
         def read_transcription(rid: str,job_id: str,request: Request):
