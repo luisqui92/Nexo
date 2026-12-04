@@ -207,9 +207,10 @@ public final class MainActivity extends Activity {
             action(content,"Iniciar una visita",true,this::newVisit);
             showPendingAudio();
             section("Agenda pendiente");
+            action(content,"Abrir agenda",false,this::agenda);
             int count=0;
             for(int i=0;i<rows("events").length();i++){JSONObject e=rows("events").optJSONObject(i);
-                if(e!=null&&"Pendiente".equals(e.optString("status"))){row(e.optString("title"),e.optString("date").replace("T"," · "),null);count++;}}
+                if(e!=null&&"Pendiente".equals(e.optString("status"))){row(e.optString("title"),e.optString("date").replace("T"," · "),()->eventForm(e));count++;}}
             if(count==0)content.addView(text("No tenés actividades pendientes.",14,MUTED,false));
             section("Continuar visitas");int drafts=0;
             for(int i=0;i<rows("visits").length();i++){JSONObject v=rows("visits").optJSONObject(i);
@@ -235,27 +236,128 @@ public final class MainActivity extends Activity {
             if(rows(key).length()==0)content.addView(text("Todavía no hay registros asignados.",14,MUTED,false));
         }
     }
-    private void newClient(){
-        page="Clientes";frame(true,"Nuevo cliente","El expediente quedará en tu cartera.");
-        EditText fullName=field(content,"Nombre y apellido","",false,false);
-        EditText phone=field(content,"Teléfono","",false,false);phone.setInputType(InputType.TYPE_CLASS_PHONE);
-        content.addView(text("Tipo de cliente",13,MUTED,true));space(content,6);
+    private String value(JSONObject record,String key){
+        return record.isNull(key)?"":record.optString(key,"");
+    }
+    private String lines(JSONObject record,String key){
+        JSONArray values=record.optJSONArray(key);if(values==null)return "";
+        List<String> items=new ArrayList<>();
+        for(int i=0;i<values.length();i++)items.add(values.optString(i));
+        return String.join("\n",items);
+    }
+    private static JSONArray splitLines(String raw){
+        JSONArray result=new JSONArray();
+        for(String line:raw.split("[\\r\\n]+"))if(!line.trim().isEmpty())result.put(line.trim());
+        return result;
+    }
+    private Spinner select(String label,String[] options,String current){
+        content.addView(text(label,13,MUTED,true));space(content,6);
+        Spinner picker=new Spinner(this);
+        picker.setContentDescription(label);
+        picker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,options));
+        int index=Arrays.asList(options).indexOf(current);picker.setSelection(Math.max(0,index));
+        content.addView(picker,new LinearLayout.LayoutParams(-1,dp(54)));space(content,14);
+        return picker;
+    }
+    private void newClient(){clientForm(new JSONObject());}
+    private void clientForm(JSONObject r){
+        boolean edit=!r.optString("id").isEmpty();String id=r.optString("id");
+        page="Clientes";frame(true,edit?"Editar expediente":"Nuevo cliente","Los datos quedan en tu cartera asignada.");
+        EditText fullName=field(content,"Nombre y apellido",value(r,"name"),false,false);
+        EditText phone=field(content,"Teléfono",value(r,"phone"),false,false);phone.setInputType(InputType.TYPE_CLASS_PHONE);
+        EditText email=field(content,"Correo electrónico",value(r,"email"),false,false);email.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         String[] roles={"Comprador","Propietario","Inquilino","Inversor"};
-        Spinner type=new Spinner(this);type.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,roles));
-        content.addView(type,new LinearLayout.LayoutParams(-1,dp(54)));space(content,14);
-        content.addView(text("Moneda de referencia",13,MUTED,true));space(content,6);
+        Spinner type=select("Tipo de cliente",roles,value(r,"role"));
+        section("Qué está buscando");
+        String[] intents={"","Venta","Alquiler"},types={"","Departamento","Casa","Terreno","Oficina","Local comercial"};
+        Spinner intent=select("Operación (opcional)",intents,value(r,"intent"));
+        Spinner propertyType=select("Tipo de inmueble (opcional)",types,value(r,"propertyType"));
         String[] currencies={"USD","BOB"};
-        Spinner currency=new Spinner(this);currency.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,currencies));
-        content.addView(currency,new LinearLayout.LayoutParams(-1,dp(54)));space(content,14);
-        EditText notes=field(content,"Notas","",false,true);
+        Spinner currency=select("Moneda de referencia",currencies,value(r,"currency"));
+        EditText budget=field(content,"Presupuesto máximo",value(r,"budget"),false,false);budget.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        EditText rooms=field(content,"Dormitorios mínimos",value(r,"bedrooms"),false,false);rooms.setInputType(InputType.TYPE_CLASS_NUMBER);
+        EditText zones=field(content,"Zonas de interés (una por línea)",lines(r,"zones"),false,true);
+        EditText needs=field(content,"Preferencias (una por línea)",lines(r,"needs"),false,true);
+        EditText notes=field(content,"Notas",value(r,"notes"),false,true);
         action(content,"Guardar cliente",true,()->{
-            String n=fullName.getText().toString().trim(),tel=phone.getText().toString().trim(),note=notes.getText().toString().trim();
+            String n=fullName.getText().toString().trim(),tel=phone.getText().toString().trim(),mail=email.getText().toString().trim(),note=notes.getText().toString().trim();
             String role=roles[type.getSelectedItemPosition()],money=currencies[currency.getSelectedItemPosition()];
-            if(n.isEmpty()||n.length()>120||tel.length()>40||note.length()>4000){notice("Revisá el nombre, teléfono y notas.");return;}
-            job("Guardando expediente…",()->request("POST","/api/clients",obj("name",n,"phone",tel,"role",role,"currency",money,
-                "notes",note,"needs",new JSONArray(),"zones",new JSONArray())),r->refresh("Clientes"));
+            String operation=intents[intent.getSelectedItemPosition()],property=types[propertyType.getSelectedItemPosition()];
+            JSONArray zs=splitLines(zones.getText().toString()),ns=splitLines(needs.getText().toString());
+            if(n.isEmpty()||n.length()>120||tel.length()>40||mail.length()>254||note.length()>4000||zs.length()>100||ns.length()>100||
+                zones.length()>4000||needs.length()>4000||(!mail.isEmpty()&&!android.util.Patterns.EMAIL_ADDRESS.matcher(mail).matches())){
+                notice("Revisá los datos del cliente.");return;
+            }
+            try{
+                String rawBudget=budget.getText().toString().trim(),rawRooms=rooms.getText().toString().trim();
+                Object amount=rawBudget.isEmpty()?JSONObject.NULL:Double.valueOf(rawBudget);
+                Object minimum=rawRooms.isEmpty()?JSONObject.NULL:Integer.valueOf(rawRooms);
+                if(amount instanceof Double&&(!Double.isFinite((Double)amount)||(Double)amount<0||(Double)amount>1e12)||
+                    minimum instanceof Integer&&((Integer)minimum<0||(Integer)minimum>30)){notice("Revisá presupuesto y dormitorios.");return;}
+                JSONObject body=obj("name",n,"phone",tel,"email",mail,"role",role,"currency",money,
+                    "intent",operation,"propertyType",property,"budget",amount,"bedrooms",minimum,"notes",note,"needs",ns,"zones",zs);
+                job("Guardando expediente…",()->request(edit?"PATCH":"POST",edit?"/api/clients/"+enc(id):"/api/clients",body),saved->refresh("Clientes"));
+            }catch(NumberFormatException|JSONException e){notice("Revisá los valores del expediente.");}
         });
         action(content,"Cancelar",false,()->show("Clientes"));
+    }
+    private void agenda(){
+        page="Hoy";frame(true,"Mi agenda","Visitas, llamadas y compromisos.");
+        action(content,"Agendar actividad",true,()->eventForm(new JSONObject()));
+        List<JSONObject> items=new ArrayList<>();JSONArray events=rows("events");
+        for(int i=0;i<events.length();i++){JSONObject e=events.optJSONObject(i);if(e!=null)items.add(e);}
+        items.sort(Comparator.comparing(e->e.optString("date")));
+        for(String status:new String[]{"Pendiente","Completada","Cancelada"}){
+            section(status.equals("Pendiente")?"Pendientes":status.equals("Completada")?"Completadas":"Canceladas");
+            boolean found=false;
+            for(JSONObject e:items)if(status.equals(e.optString("status"))){
+                found=true;row(e.optString("title"),e.optString("date").replace("T"," · ")+" · "+e.optString("type","Otro"),()->eventForm(e));
+            }
+            if(!found)content.addView(text("Sin actividades.",14,MUTED,false));
+        }
+        action(content,"Volver a mi jornada",false,()->show("Hoy"));
+    }
+    private Spinner optionalRecord(String label,String key,String display,String current,List<String> ids){
+        List<String> labels=new ArrayList<>();labels.add("Sin vincular");ids.add("");
+        JSONArray list=rows(key);
+        for(int i=0;i<list.length();i++){
+            JSONObject r=list.optJSONObject(i);if(r!=null){ids.add(r.optString("id"));labels.add(r.optString(display));}
+        }
+        // Never silently clear a relationship hidden in an outdated portfolio.
+        if(!current.isEmpty()&&!ids.contains(current)){ids.add(current);labels.add("Vínculo existente");}
+        Spinner picker=select(label,labels.toArray(new String[0]),"");
+        picker.setSelection(Math.max(0,ids.indexOf(current)));return picker;
+    }
+    private void eventForm(JSONObject event){
+        String id=event.optString("id");boolean edit=!id.isEmpty();
+        page="Hoy";frame(true,edit?"Editar actividad":"Agendar actividad","Organizá el próximo contacto.");
+        EditText title=field(content,"Actividad",value(event,"title"),false,false);
+        Calendar calendar=Calendar.getInstance();
+        String original=value(event,"date");
+        SimpleDateFormat format=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.US);format.setLenient(false);
+        try{if(original.length()>=16)calendar.setTime(format.parse(original.substring(0,16)));}catch(Exception ignored){}
+        TextView date=text(format.format(calendar.getTime()).replace("T"," · "),17,INK,true);content.addView(date);space(content,8);
+        Runnable paint=()->date.setText(format.format(calendar.getTime()).replace("T"," · "));
+        action(content,"Elegir fecha",false,()->new android.app.DatePickerDialog(this,(view,y,m,d)->{
+            calendar.set(y,m,d);paint.run();},calendar.get(Calendar.YEAR),calendar.get(Calendar.MONTH),calendar.get(Calendar.DAY_OF_MONTH)).show());
+        action(content,"Elegir hora",false,()->new android.app.TimePickerDialog(this,(view,h,m)->{
+            calendar.set(Calendar.HOUR_OF_DAY,h);calendar.set(Calendar.MINUTE,m);paint.run();},calendar.get(Calendar.HOUR_OF_DAY),calendar.get(Calendar.MINUTE),true).show());
+        String[] types={"Visita","Seguimiento","Llamada","Documentación","Otro"},statuses={"Pendiente","Completada","Cancelada"};
+        Spinner type=select("Tipo",types,value(event,"type")),status=select("Estado",statuses,value(event,"status"));
+        List<String> clientIds=new ArrayList<>(),propertyIds=new ArrayList<>();
+        Spinner client=optionalRecord("Cliente","clients","name",value(event,"clientId"),clientIds);
+        Spinner property=optionalRecord("Inmueble","properties","title",value(event,"propertyId"),propertyIds);
+        EditText notes=field(content,"Notas",value(event,"notes"),false,true);
+        action(content,"Guardar actividad",true,()->{
+            String n=title.getText().toString().trim(),note=notes.getText().toString().trim();
+            if(n.isEmpty()||n.length()>160||note.length()>4000){notice("Completá la actividad y revisá las notas.");return;}
+            String dateValue=format.format(calendar.getTime()),kind=types[type.getSelectedItemPosition()],stateValue=statuses[status.getSelectedItemPosition()];
+            String cid=clientIds.get(client.getSelectedItemPosition()),pid=propertyIds.get(property.getSelectedItemPosition());
+            job("Guardando actividad…",()->request(edit?"PATCH":"POST",edit?"/api/events/"+enc(id):"/api/events",
+                obj("title",n,"date",dateValue,"type",kind,"status",stateValue,"clientId",cid.isEmpty()?JSONObject.NULL:cid,
+                    "propertyId",pid.isEmpty()?JSONObject.NULL:pid,"notes",note)),saved->job("Actualizando agenda…",()->request("GET","/api/state",null),fresh->{state=fresh;agenda();}));
+        });
+        action(content,"Cancelar",false,this::agenda);
     }
     private void detail(JSONObject r,String key){
         frame(true,r.optString(key.equals("clients")?"name":"title"),key.equals("clients")?"Ficha del cliente":"Ficha del inmueble");
@@ -263,7 +365,8 @@ public final class MainActivity extends Activity {
             new String[][]{{"zone","Zona"},{"address","Dirección"},{"operation","Operación"},{"price","Precio"},{"currency","Moneda"},{"area","Superficie"},{"bedrooms","Dormitorios"},{"status","Estado"},{"description","Descripción"}}){
             String val=r.optString(f[0],"");if(!val.isEmpty()&&!val.equals("null"))row(f[1],val,null);
         }
-        space(content,16);action(content,"Volver",false,()->show(page));
+        space(content,16);if(key.equals("clients"))action(content,"Editar expediente",true,()->clientForm(r));
+        action(content,"Volver",false,()->show(page));
     }
     private Spinner choices(String key,String label,String field){
         content.addView(text(label,13,MUTED,true));space(content,6);
@@ -297,8 +400,8 @@ public final class MainActivity extends Activity {
         if(!v.optString("audioId","").isEmpty()&&!v.isNull("audioId"))action(content,"Transcribir audio",false,this::transcribe);
         transcript=field(content,"Transcripción / notas",v.optString("transcript",""),false,true);
         action(content,"Guardar borrador",false,()->saveText(false));
-        action(content,"Preparar hoja de visita",true,()->saveText(true));
-        if(sheet!=null)action(content,"Revisar hoja existente",false,()->review(sheet));
+        if(!pendingForVisit(v.optString("id")))action(content,"Preparar hoja de visita",true,()->saveText(true));
+        if(sheet!=null&&!pendingForVisit(v.optString("id")))action(content,"Revisar hoja existente",false,()->review(sheet));
     }
     private void toggleRecord(){
         if(recorder!=null){finishRecord();return;}

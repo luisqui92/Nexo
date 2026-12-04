@@ -155,6 +155,28 @@ class TeamAccess(unittest.TestCase):
         self.assertEqual(request('GET','/api/files/'+first['data']['audioId'],cookie=self.cb)['status'],404)
         self.assertEqual(request('GET','/api/files/'+first['data']['audioId'])['status'],200)
 
+    def test_agent_client_edit_and_calendar_scope(self):
+        cid=self.client['id']
+        patch={'name':'Cliente actualizado','email':'fixture@example.test','currency':'BOB',
+               'budget':250000,'bedrooms':2,'zones':['Centro'],'needs':['Ascensor']}
+        saved=request('PATCH','/api/clients/'+cid,patch,cookie=self.ca)
+        self.assertEqual(saved['status'],200,saved)
+        self.assertEqual(saved['data']['advisorId'],self.a['id'])
+        self.assertEqual(saved['data']['budget'],250000)
+        self.assertEqual(request('PATCH','/api/clients/'+cid,patch,cookie=self.cb)['status'],404)
+        self.assertEqual(request('GET','/api/clients/'+cid)['data']['needs'],['Ascensor'])
+        event={'title':'Llamar al cliente','date':'2026-12-04T10:30','type':'Seguimiento',
+               'status':'Pendiente','clientId':cid,'propertyId':self.property['id'],'notes':'Confirmar horario'}
+        e=self.create('events',event,self.ca)
+        self.assertEqual(e['advisorId'],self.a['id'])
+        self.assertEqual(request('POST','/api/events',event,cookie=self.cb)['status'],404)
+        self.assertEqual(request('POST','/api/events',{**event,'propertyId':self.private['id']},cookie=self.ca)['status'],404)
+        endpoint='/api/events/'+e['id']
+        self.assertEqual(request('PATCH',endpoint,{'status':'Completada'},cookie=self.cb)['status'],404)
+        self.assertEqual(request('PATCH',endpoint,{'advisorId':self.b['id']},cookie=self.ca)['status'],403)
+        self.assertEqual(request('PATCH',endpoint,{'status':'Completada'},cookie=self.ca)['status'],200)
+        self.assertEqual(request('GET',endpoint)['data']['status'],'Completada')
+
     def test_visit_confirmation_and_transfer_preserve_authorship(self):
         v=self.visit()
         self.assertEqual(v['advisor'],'Ana Asesora');self.assertEqual(v['recordedById'],self.a['id'])
