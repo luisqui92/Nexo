@@ -20,9 +20,11 @@ from .pool import build_pool
 
 
 def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
-               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False, media_store=None):
+               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False, media_store=None, enable_agent_auth=False):
     if (db_path is None) == (postgres_dsn is None):
         raise ValueError('Configure exactly one laboratory database')
+    if enable_agent_auth and postgres_dsn is None:
+        raise ValueError('Agent authentication requires PostgreSQL laboratory')
     if enable_client_writes and postgres_dsn is None:
         raise ValueError('Client writes require PostgreSQL laboratory')
     if media_store is not None and not enable_client_writes:
@@ -121,6 +123,61 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
         except (sqlite3.Error, OSError, DatabaseUnavailable):
             # Never expose DB paths, queries, or private row contents.
             return error(503, 'Datos temporalmente no disponibles')
+
+    if enable_agent_auth:
+        import asyncio
+        from . import agent_auth
+        login_slots=asyncio.Semaphore(2)
+
+        def auth_gate(request):
+            if not basic_allowed(request):
+                return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+            if app.state.pg_pool is None:
+                return error(503,'Datos temporalmente no disponibles')
+            origin=request.headers.get('Origin')
+            if origin and origin!=f'{request.url.scheme}://{request.url.netloc}':
+                return error(403,'Origen no autorizado')
+
+        @app.post('/api/v2/auth/agent-login')
+        async def agent_login(request: Request):
+            denied=auth_gate(request)
+            if denied is not None: return denied
+            if request.headers.get('Content-Type','').split(';')[0].strip().lower()!='application/json':
+                return error(415,'Formato no permitido')
+            if login_slots.locked(): return error(429,'Demasiados accesos simultáneos')
+            async with login_slots:
+                try:
+                    raw=bytearray()
+                    async with asyncio.timeout(10):
+                        async for chunk in request.stream():
+                            if len(raw)+len(chunk)>4096: return error(413,'Solicitud demasiado grande')
+                            raw.extend(chunk)
+                    body=json.loads(raw)
+                    if not isinstance(body,dict): raise ValueError()
+                    user,token=await run_in_threadpool(agent_auth.login,app.state.pg_pool,body)
+                    return JSONResponse({'user':user},headers={'Set-Cookie':agent_auth.cookie(token)})
+                except (ValueError,UnicodeError): return error(400,'Datos de acceso inválidos')
+                except TimeoutError: return error(408,'Solicitud incompleta')
+                except accounts.AccessError as exc: return error(exc.status,str(exc))
+                except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+        @app.get('/api/v2/auth/agent-me')
+        def agent_me(request: Request):
+            denied=auth_gate(request)
+            if denied is not None: return denied
+            try: return {'user':agent_auth.profile(app.state.pg_pool,request.headers)}
+            except accounts.AccessError as exc: return error(exc.status,str(exc))
+            except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+        @app.post('/api/v2/auth/agent-logout')
+        def agent_logout(request: Request):
+            denied=auth_gate(request)
+            if denied is not None: return denied
+            try:
+                return JSONResponse(agent_auth.logout(app.state.pg_pool,request.headers),
+                                    headers={'Set-Cookie':agent_auth.cookie('')})
+            except accounts.AccessError as exc: return error(exc.status,str(exc))
+            except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
 
     if enable_client_writes:
         from .client_write import client_record

@@ -93,4 +93,5 @@ class Operations(unittest.IsolatedAsyncioTestCase):
                 owner.execute('DROP ROLE nexo_provider_worker')
                 owner.execute('DROP ROLE nexo_ai_worker')
                 owner.execute('DROP ROLE nexo_client_writer')
+                owner.execute('DROP ROLE nexo_authenticator')
                 owner.execute('DROP ROLE nexo_crm_reader')

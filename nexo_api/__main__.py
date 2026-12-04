@@ -31,7 +31,8 @@ def main():
         except Exception:
             raise SystemExit('Configuración S3 de laboratorio inválida; revisar SDK, rol y bucket.') from None
     uvicorn.run(create_app(path, postgres_dsn=dsn, basic_password=os.environ.get('APP_PASSWORD'),
-                           enable_client_writes=os.environ.get('NEXO_LAB_CLIENT_WRITES') == '1',media_store=media_store),
+                           enable_client_writes=os.environ.get('NEXO_LAB_CLIENT_WRITES') == '1',media_store=media_store,
+                           enable_agent_auth=os.environ.get('NEXO_LAB_AGENT_AUTH') == '1'),
                 host='127.0.0.1', port=8081, proxy_headers=False, access_log=False)
 
 
