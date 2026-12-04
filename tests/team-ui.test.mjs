@@ -9,7 +9,7 @@ vm.createContext(context);
 for(const file of ['app.js','transcription.js','team.js','account.js','preparation.js'])vm.runInContext(readFileSync(new URL('../public/'+file,import.meta.url),'utf8'),context);
 const run=code=>vm.runInContext(code,context);
 run(`config={role:'admin',user:'Administración',profile:{id:'admin'},teamSupported:true};teamUsers=[{id:'ana',name:'Ana',role:'advisor',active:1}];state={clients:[{id:'c',name:'Cliente',role:'Comprador',currency:'USD',advisorId:'ana',needs:[],zones:[]}],properties:[{id:'p',title:'Departamento',zone:'Centro',currency:'USD',operation:'Venta',status:'Disponible',advisorIds:['ana']}],visits:[],events:[],operations:[],files:[]};startPage()`);
-assert.match(node('#main').innerHTML,/Operaciones/);assert.match(node('#main').innerHTML,/Agenda pendiente/);assert.match(node('#main').innerHTML,/Embudo comercial/);assert.match(node('#main').innerHTML,/Actividad del equipo/);assert.doesNotMatch(node('#main').innerHTML,/stat-card|stat-value|Actividad por asesor|page-header/);assert.match(node('#main').innerHTML,/Ana/);assert.match(node('#nav').innerHTML,/#equipo/);assert.match(node('#nav').innerHTML,/#asignaciones/);
+assert.match(node('#main').innerHTML,/Mesa de trabajo/);assert.match(node('#main').innerHTML,/Por revisar/);assert.match(node('#main').innerHTML,/Por asignar/);assert.match(node('#main').innerHTML,/Seguimientos/);assert.doesNotMatch(node('#main').innerHTML,/management-metric|management-pipeline|stat-card|stat-value|page-header/);assert.match(node('#nav').innerHTML,/#equipo/);assert.match(node('#nav').innerHTML,/#asignaciones/);
 // Dates come from the same local calendar used by the application.
 run(`
 const day=today();
@@ -27,7 +27,10 @@ state.visits=[{id:'draft',date:day,clientId:'c',propertyId:'p',advisorId:'ana',s
 state.clients.push({id:'unassigned',name:'Persona por asignar',role:'Comprador',needs:[],zones:[]});
 renderCentral();
 `);
-assert.match(node('#main').innerHTML,/&lt;script&gt;Encuentro/);assert.doesNotMatch(node('#main').innerHTML,/<script>|NO MOSTRAR/);assert.match(node('#main').innerHTML,/#visitas\/draft/);assert.doesNotMatch(node('#main').innerHTML,/#visitas\/confirmed/);
+assert.match(node('#main').innerHTML,/#visitas\/draft/);assert.doesNotMatch(node('#main').innerHTML,/#visitas\/confirmed/);
+run("managementTab='follow';renderCentral()");assert.match(node('#main').innerHTML,/&lt;script&gt;Encuentro/);assert.doesNotMatch(node('#main').innerHTML,/<script>|NO MOSTRAR/);
+run("managementTab='assign';renderCentral()");assert.match(node('#main').innerHTML,/Persona por asignar/);assert.match(node('#main').innerHTML,/#clientes\/unassigned/);
+run("managementTab='review';renderCentral()");
 run('renderWorkdesk(true)');
 let agenda=run('deskAgendaMarkup()');assert.match(agenda,/&lt;script&gt;/);assert.doesNotMatch(agenda,/<script>|NO MOSTRAR|Encuentro futuro|Conversación atrasada/);
 assert.ok(agenda.indexOf('today-first')<agenda.indexOf('today-late'));

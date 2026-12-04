@@ -195,19 +195,51 @@ window.addEventListener('beforeunload',e=>{if(recordStarting||recorder?.state===
 setInterval(()=>{if(sessionStorage.getItem('nexo-notifications')!=='1'||!('Notification' in window)||Notification.permission!=='granted')return;state.events.filter(e=>e.status==='Pendiente'&&Math.abs(new Date(e.date)-Date.now())<60000).forEach(e=>{const key='nexo-notified-'+e.id;if(!sessionStorage.getItem(key)){new Notification('Nexo · '+e.title,{body:client(e.clientId).name||'Actividad del equipo',icon:'/mark.svg'});sessionStorage.setItem(key,'1')}})},30000);
 window.addEventListener('DOMContentLoaded',()=>bootTeam());
 
-/* Management desk: real operational counts, queues and responsibility. */
-function renderManagementDesk(){
- const pending=state.events.filter(e=>e.status==='Pendiente').sort((a,b)=>String(a.date).localeCompare(String(b.date)));
- const drafts=state.visits.filter(v=>v.status==='Borrador').sort((a,b)=>String(b.date).localeCompare(String(a.date)));
- const active=state.operations.filter(o=>!['Cierre','Descartada'].includes(o.stage));
- const stages=['Contacto','Visita','Oferta','Negociación','Cierre'];
- const advisers=teamUsers.filter(u=>u.role==='advisor'&&u.active);
- const metric=(label,n,link,detail)=>`<a class="management-metric" href="#${link}"><span>${label}</span><strong>${n}</strong><small>${detail}</small></a>`;
- const person=id=>esc(advisorName(id)||'Sin asignar');
- $('#main').innerHTML=`<div class="management-desk"><header class="management-head"><div><p class="management-date">${esc(longDate(today()))}</p><h1>Operaciones</h1><p>Seguimiento comercial · ${esc(config.workspaceName||'Mi inmobiliaria')}</p></div><div class="actions">${button('Nuevo cliente','new-client','plus')}${button('Crear asesor','new-user','people','primary')}</div></header>${demoNotice()}
- <div class="management-metrics">${metric('Clientes',state.clients.length,'clientes','Cartera total')}${metric('Operaciones abiertas',active.length,'operaciones','En seguimiento')}${metric('Visitas por confirmar',drafts.length,'visitas','Pendientes de revisión')}${metric('Asesores activos',advisers.length,'equipo','Equipo comercial')}</div>
- <section class="management-panel"><div class="management-panel-head"><h2>Embudo comercial</h2><a href="#operaciones">Ver operaciones →</a></div><div class="management-pipeline">${stages.map(stage=>{const n=state.operations.filter(o=>o.stage===stage).length;return `<a href="#operaciones"><span>${stage}</span><strong>${n}</strong><i style="--fill:${Math.round(n/Math.max(1,state.operations.length)*100)}%"></i></a>`}).join('')}</div></section>
- <div class="management-columns"><section class="management-panel"><div class="management-panel-head"><h2>Visitas por confirmar</h2><a href="#visitas">Ver todas →</a></div><div class="management-queue">${drafts.length?drafts.slice(0,7).map(v=>`<a href="#visitas/${encodeURIComponent(v.id)}"><div><strong>${esc(client(v.clientId).name||'Cliente')}</strong><small>${esc(property(v.propertyId).title||'Inmueble')} · ${person(v.advisorId)}</small></div><time>${esc(String(v.date||'').replace('T',' '))}</time></a>`).join(''):'<p class="management-empty">No hay hojas pendientes de revisión.</p>'}</div></section>
- <section class="management-panel"><div class="management-panel-head"><h2>Agenda pendiente</h2><a href="#agenda">Abrir agenda →</a></div><div class="management-queue">${pending.length?pending.slice(0,7).map(e=>`<a href="#agenda"><div><strong>${esc(e.title)}</strong><small>${person(e.advisorId)}</small></div><time>${esc(String(e.date||'').replace('T',' '))}</time></a>`).join(''):'<p class="management-empty">No hay actividades pendientes.</p>'}</div></section></div>
- <section class="management-panel"><div class="management-panel-head"><h2>Actividad del equipo</h2><a href="#asignaciones">Gestionar asignaciones →</a></div><div class="table-wrap"><table><thead><tr><th>ASESOR</th><th>CLIENTES</th><th>VISITAS POR CONFIRMAR</th><th>OPERACIONES ABIERTAS</th></tr></thead><tbody>${advisers.map(u=>`<tr><td><strong>${esc(u.name)}</strong></td><td>${state.clients.filter(c=>c.advisorId===u.id).length}</td><td>${drafts.filter(v=>v.advisorId===u.id).length}</td><td>${active.filter(o=>o.advisorId===u.id).length}</td></tr>`).join('')||'<tr><td colspan="4">Creá tu primer asesor para comenzar.</td></tr>'}</tbody></table></div></section></div>`;
+/* Management inbox: actionable records, not a KPI dashboard. */
+let managementTab='review',managementSelection='';
+function managementItems(tab){
+ const person=id=>advisorName(id)||'Sin asignar';
+ if(tab==='review')return state.visits.filter(v=>v.status==='Borrador').sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))).map(v=>({
+   id:v.id,title:client(v.clientId).name||'Cliente',subject:property(v.propertyId).title||'Inmueble',
+   owner:person(v.advisorId),date:v.date,status:v.sheet?'Hoja por confirmar':'Visita en borrador',
+   body:v.sheet?.summary||'El asesor todavía no ha confirmado la hoja de esta visita.',
+   next:v.sheet?.nextStep||'',href:'#visitas/'+encodeURIComponent(v.id),action:'Abrir visita'}));
+ if(tab==='assign')return state.clients.filter(c=>!c.advisorId).map(c=>({
+   id:c.id,title:c.name||'Cliente',subject:c.role||'Cliente',owner:'Sin asesor asignado',status:'Por asignar',
+   body:c.notes||'Asigná este expediente a un integrante del equipo.',
+   href:'#clientes/'+encodeURIComponent(c.id),action:'Abrir expediente'}));
+ if(tab==='follow')return state.events.filter(e=>e.status==='Pendiente').sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))).map(e=>({
+   id:e.id,title:e.title||'Actividad',subject:client(e.clientId).name||e.type||'Agenda',owner:person(e.advisorId),
+   date:e.date,status:String(e.date||'').slice(0,10)<today()?'Seguimiento atrasado':'Pendiente',
+   body:e.notes||'Consultá la actividad y coordiná el próximo contacto.',href:'#agenda',action:'Abrir agenda'}));
+ return state.operations.filter(o=>!['Cierre','Descartada'].includes(o.stage)).map(o=>({
+   id:o.id,title:client(o.clientId).name||'Cliente',subject:property(o.propertyId).title||'Inmueble',
+   owner:person(o.advisorId),status:o.stage||'En seguimiento',body:o.notes||'Consultá esta operación para continuar su seguimiento.',
+   href:'#operaciones',action:'Abrir operaciones'}));
 }
+function renderManagementDesk(){
+ const tabs=[['review','Por revisar'],['assign','Por asignar'],['follow','Seguimientos'],['deal','Negociaciones']];
+ const items=managementItems(managementTab);
+ const selected=items.find(i=>i.id===managementSelection)||items[0];
+ managementSelection=selected?.id||'';
+ const date=value=>value?String(value).replace('T',' ').slice(0,16):'';
+ const empty={review:'No hay visitas pendientes de revisión.',assign:'Todos los clientes tienen asesor asignado.',follow:'No hay seguimientos pendientes.',deal:'No hay operaciones abiertas.'};
+ $('#main').innerHTML=`<div class="management-desk"><header class="management-head"><div><p class="management-date">${esc(longDate(today()))}</p><h1>Mesa de trabajo</h1><p>${esc(config.workspaceName||'Mi inmobiliaria')}</p></div><div class="actions">${button('Nuevo cliente','new-client','plus','primary')}<a class="btn" href="#equipo">Gestionar equipo</a></div></header>${demoNotice()}
+ <div class="management-inbox"><section class="management-list" aria-label="Expedientes pendientes"><div class="management-tabs" role="group" aria-label="Tipo de asunto">${tabs.map(([key,label])=>`<button type="button" data-management-tab="${key}" aria-pressed="${managementTab===key}">${label}</button>`).join('')}</div>
+ <div class="management-items">${items.length?items.map(i=>`<button type="button" class="management-item" data-management-item="${esc(i.id)}" aria-pressed="${i.id===managementSelection}"><span class="management-item-title">${esc(i.title)}</span><span class="management-item-subject">${esc(i.subject)}</span><span class="management-item-meta"><span>${esc(i.owner)}</span><span>${esc(i.status)}</span></span></button>`).join(''):`<p class="management-empty">${empty[managementTab]}</p>`}</div></section>
+ <section class="management-document" aria-label="Expediente seleccionado">${selected?`<header><span class="management-status">${esc(selected.status)}</span><h2>${esc(selected.title)}</h2><p>${esc(selected.subject)}</p></header><dl><div><dt>Responsable</dt><dd>${esc(selected.owner)}</dd></div>${selected.date?`<div><dt>Fecha</dt><dd>${esc(date(selected.date))}</dd></div>`:''}</dl><div class="management-document-body"><h3>Contexto</h3><p>${esc(selected.body)}</p>${selected.next?`<h3>Próximo paso</h3><p>${esc(selected.next)}</p>`:''}</div><footer><a class="btn primary" href="${selected.href}">${selected.action}</a></footer>`:`<div class="management-document-empty"><h2>Todo al día en esta bandeja.</h2><p>Los asuntos pendientes aparecerán aquí a medida que trabaje el equipo.</p><a class="btn" href="#clientes">Abrir cartera</a></div>`}</section></div>
+ <footer class="management-links"><a href="#asignaciones">Distribuir cartera</a><a href="#agenda">Agenda del equipo</a><a href="#reportes">Reportes comerciales</a></footer></div>`;
+}
+document.addEventListener('click',event=>{
+ if(route!=='inicio'||!isAdmin())return;
+ const tab=event.target.closest('[data-management-tab]');
+ if(tab&&['review','assign','follow','deal'].includes(tab.dataset.managementTab)){
+    managementTab=tab.dataset.managementTab;managementSelection='';renderManagementDesk();
+    document.querySelector('[data-management-tab="'+managementTab+'"]')?.focus();return;
+ }
+ const item=event.target.closest('[data-management-item]');
+ if(item&&managementItems(managementTab).some(i=>i.id===item.dataset.managementItem)){
+    managementSelection=item.dataset.managementItem;renderManagementDesk();
+    document.querySelector('.management-item[aria-pressed="true"]')?.focus();
+ }
+});
