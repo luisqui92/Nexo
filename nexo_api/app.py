@@ -20,11 +20,13 @@ from .pool import build_pool
 
 
 def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
-               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False):
+               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False, media_store=None):
     if (db_path is None) == (postgres_dsn is None):
         raise ValueError('Configure exactly one laboratory database')
     if enable_client_writes and postgres_dsn is None:
         raise ValueError('Client writes require PostgreSQL laboratory')
+    if media_store is not None and not enable_client_writes:
+        raise ValueError('Media transfers require the PostgreSQL write laboratory')
     path = Path(db_path) if db_path is not None else None
     @asynccontextmanager
     async def lifespan(app):
@@ -484,5 +486,54 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             if body!={}:
                 return error(400,'Datos inválidos')
             return await run_in_threadpool(execute_media,request,upload_id=upload_id,cancel=True)
+
+        if media_store is not None:
+            import asyncio
+            import tempfile
+            from .media_transfer import storage_request
+            from .object_store import IntegrityError
+            upload_slots=asyncio.Semaphore(2)
+
+            @app.put('/api/v2/media/uploads/{upload_id}/content')
+            async def upload_content(upload_id: str,request: Request):
+                if not basic_allowed(request):
+                    return error(401,'Acceso no autorizado',{'WWW-Authenticate':'Basic realm="Nexo"'})
+                origin=request.headers.get('Origin')
+                if origin and origin!=f'{request.url.scheme}://{request.url.netloc}':
+                    return error(403,'Origen no autorizado')
+                if upload_slots.locked():
+                    return error(429,'Demasiadas cargas simultáneas')
+                async with upload_slots:
+                    pool=app.state.pg_pool
+                    if pool is None:
+                        return error(503,'Datos temporalmente no disponibles')
+                    try:
+                        target=await run_in_threadpool(storage_request,pool,request.headers,upload_id)
+                        if request.headers.get('Content-Type','').split(';')[0].strip().lower()!=target['mime']:
+                            return error(415,'Formato no permitido')
+                        declared=request.headers.get('Content-Length')
+                        if declared is not None and (not declared.isascii() or not declared.isdecimal() or len(declared)>12 or int(declared)!=target['size']):
+                            return error(400,'Tamaño incorrecto')
+                        received=0
+                        with tempfile.TemporaryFile() as source:
+                            async with asyncio.timeout(180):
+                                async for chunk in request.stream():
+                                    received+=len(chunk)
+                                    if received>target['size']:
+                                        return error(413,'Archivo demasiado grande')
+                                    await run_in_threadpool(source.write,chunk)
+                            if received!=target['size']:
+                                return error(400,'Tamaño incorrecto')
+                            await run_in_threadpool(source.seek,0)
+                            measured=await run_in_threadpool(media_store.put_verified,target['key'],source,target['size'],target['sha256'])
+                        return await run_in_threadpool(storage_request,pool,request.headers,upload_id,measured=measured)
+                    except accounts.AccessError as exc:
+                        return error(exc.status,str(exc))
+                    except IntegrityError:
+                        return error(400,'Integridad inválida')
+                    except TimeoutError:
+                        return error(408,'Carga interrumpida')
+                    except (OSError,DatabaseUnavailable):
+                        return error(503,'Almacenamiento temporalmente no disponible')
 
     return app
