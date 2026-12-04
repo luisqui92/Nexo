@@ -3,209 +3,355 @@ package bo.ia.chatgo.nexo.agent;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.net.Uri;
-import android.net.http.SslError;
-import android.os.Build;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.media.MediaRecorder;
 import android.os.Bundle;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.webkit.CookieManager;
-import android.webkit.PermissionRequest;
-import android.webkit.SslErrorHandler;
-import android.webkit.ValueCallback;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
-import android.widget.Button;
-import android.widget.FrameLayout;
-import android.widget.LinearLayout;
-import android.widget.TextView;
-import android.widget.Toast;
+import android.widget.*;
+import org.json.*;
+import java.io.*;
+import java.net.*;
+import javax.net.ssl.HttpsURLConnection;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.*;
+import java.util.concurrent.*;
 
 public final class MainActivity extends Activity {
-    // Fixed, documented pilot origin. No configurable URL or embedded credentials.
-    private static final String HOST = "app.chatgo.ia.bo";
-    private static final String START = "https://" + HOST + "/#inicio";
-    private static final int MIC = 21, PICK = 22;
-    private WebView web;
-    private LinearLayout offline;
-    private PermissionRequest pendingMic;
-    private ValueCallback<Uri[]> pendingFiles;
+    private static final String BASE="https://app.chatgo.ia.bo";
+    private static final int INK=0xff203732, GREEN=0xff164d45, PAPER=0xfff5f4ef,
+        WHITE=0xffffffff, MUTED=0xff52645e, LINE=0xffdce1d9, CLAY=0xffa14e35;
+    private final ExecutorService io=Executors.newSingleThreadExecutor();
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private volatile String cookie="";
+    private JSONObject profile=new JSONObject(), state=new JSONObject();
+    private LinearLayout root, content, nav;
+    private TextView status;
+    private String page="Hoy";
+    private boolean busy=false, logged=false, destroyed=false;
+    private MediaRecorder recorder;
+    private File recording;
+    private String recordingVisit="";
+    private JSONObject visit;
+    private JSONObject sheet;
+    private EditText transcript;
+    private CheckBox consent;
+    private static final int MIC=21;
 
-    private static boolean trusted(Uri u) {
-        return u != null && "https".equalsIgnoreCase(u.getScheme())
-            && HOST.equalsIgnoreCase(u.getHost())
-            && u.getUserInfo() == null && (u.getPort() == -1 || u.getPort() == 443);
+    interface Work { JSONObject run() throws Exception; }
+    interface Result { void accept(JSONObject value) throws Exception; }
+
+    @Override public void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().setStatusBarColor(GREEN);
+        getWindow().setNavigationBarColor(PAPER);
+        login();
     }
-
-    private boolean trustedPage() {
-        return web != null && web.getUrl() != null && trusted(Uri.parse(web.getUrl()));
+    private int dp(float n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
+    private GradientDrawable bg(int fill,int stroke,int radius){
+        GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));
+        if(stroke!=0)d.setStroke(dp(1),stroke);return d;
     }
-
-    @Override public void onCreate(Bundle state) {
-        super.onCreate(state);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.rgb(246,247,244));
-        root.setOnApplyWindowInsetsListener((v,insets) -> {
-            if (Build.VERSION.SDK_INT >= 30) {
-                android.graphics.Insets i = insets.getInsets(WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+    private TextView text(String value,int size,int color,boolean bold){
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);
+        t.setLineSpacing(dp(3),1);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;
+    }
+    private LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
+    private LinearLayout horizontal(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);l.setGravity(Gravity.CENTER_VERTICAL);return l;}
+    private void space(LinearLayout l,int n){l.addView(new View(this),new LinearLayout.LayoutParams(1,dp(n)));}
+    private void rule(LinearLayout l){View v=new View(this);v.setBackgroundColor(LINE);l.addView(v,new LinearLayout.LayoutParams(-1,dp(1)));}
+    private Button button(String label,boolean primary,Runnable task){
+        Button b=new Button(this);b.setText(label);b.setAllCaps(false);b.setTextSize(15);b.setMinHeight(dp(48));
+        b.setTextColor(primary?WHITE:GREEN);b.setBackground(bg(primary?GREEN:WHITE,primary?0:LINE,8));
+        b.setPadding(dp(12),dp(8),dp(12),dp(8));
+        b.setOnClickListener(v->{if(!busy)task.run();else notice("Operación en curso.");});return b;
+    }
+    private void action(LinearLayout l,String label,boolean primary,Runnable task){
+        l.addView(button(label,primary,task),new LinearLayout.LayoutParams(-1,dp(52)));space(l,10);
+    }
+    private EditText field(LinearLayout l,String label,String value,boolean secret,boolean multiline){
+        l.addView(text(label,13,MUTED,true));space(l,6);
+        EditText e=new EditText(this);e.setTextSize(16);e.setTextColor(INK);e.setText(value);
+        e.setPadding(dp(12),dp(10),dp(12),dp(10));e.setBackground(bg(WHITE,LINE,7));
+        e.setInputType(InputType.TYPE_CLASS_TEXT | (secret?InputType.TYPE_TEXT_VARIATION_PASSWORD:
+            multiline?InputType.TYPE_TEXT_FLAG_MULTI_LINE:InputType.TYPE_TEXT_FLAG_CAP_SENTENCES));
+        if(multiline){e.setMinLines(4);e.setGravity(Gravity.TOP);}else e.setSingleLine(true);
+        l.addView(e,new LinearLayout.LayoutParams(-1,-2));space(l,14);return e;
+    }
+    private void frame(boolean signed,String title,String subtitle){
+        root=column();root.setBackgroundColor(PAPER);
+        root.setOnApplyWindowInsetsListener((v,insets)->{
+            if(Build.VERSION.SDK_INT>=30){
+                android.graphics.Insets i=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout()|WindowInsets.Type.ime());
                 v.setPadding(i.left,i.top,i.right,i.bottom);
-            } else {
-                v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),
-                    insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
-            }
+            }else v.setPadding(insets.getSystemWindowInsetLeft(),insets.getSystemWindowInsetTop(),insets.getSystemWindowInsetRight(),insets.getSystemWindowInsetBottom());
             return insets;
         });
-        web = new WebView(this);
-        web.setBackgroundColor(Color.rgb(246,247,244));
-        root.addView(web,new FrameLayout.LayoutParams(-1,-1));
-        offline = new LinearLayout(this);
-        offline.setOrientation(LinearLayout.VERTICAL);
-        offline.setGravity(Gravity.CENTER);
-        offline.setPadding(48,48,48,48);
-        offline.setBackgroundColor(Color.rgb(246,247,244));
-        TextView title = new TextView(this);
-        title.setText("Nexo Agente");
-        title.setTextSize(28);
-        title.setTextColor(Color.rgb(22,77,69));
-        TextView hint = new TextView(this);
-        hint.setGravity(Gravity.CENTER);
-        hint.setText("No se pudo conectar al servidor seguro. Verificá tu conexión y volvé a intentar.");
-        Button retry = new Button(this);
-        retry.setText("Reintentar");
-        retry.setOnClickListener(v -> load());
-        offline.addView(title);
-        offline.addView(hint);
-        offline.addView(retry);
-        root.addView(offline,new FrameLayout.LayoutParams(-1,-1));
-        offline.setVisibility(View.GONE);
-        setContentView(root);
-        root.requestApplyInsets();
-
-        WebView.setWebContentsDebuggingEnabled(false);
-        WebSettings s = web.getSettings();
-        s.setJavaScriptEnabled(true);
-        s.setDomStorageEnabled(true);
-        s.setAllowFileAccess(false);
-        s.setAllowContentAccess(false);
-        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        s.setSupportMultipleWindows(false);
-        s.setJavaScriptCanOpenWindowsAutomatically(false);
-        s.setGeolocationEnabled(false);
-        s.setSafeBrowsingEnabled(true);
-        CookieManager.getInstance().setAcceptCookie(true);
-        CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
-
-        web.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (trusted(request.getUrl())) return false;
-                if (request.isForMainFrame() && request.hasGesture()
-                    && "https".equalsIgnoreCase(request.getUrl().getScheme())) {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW,request.getUrl())
-                            .addCategory(Intent.CATEGORY_BROWSABLE));
-                    } catch (Exception ignored) {}
+        LinearLayout mast=horizontal();mast.setBackgroundColor(GREEN);mast.setPadding(dp(20),dp(12),dp(20),dp(12));
+        TextView brand=text("nexo.",27,WHITE,true);mast.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+        mast.addView(text("AGENTE",11,0xffb8d5c9,true));root.addView(mast,new LinearLayout.LayoutParams(-1,dp(66)));
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+        content=column();content.setPadding(dp(20),dp(24),dp(20),dp(24));scroll.addView(content);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        content.addView(text(title,29,INK,true));space(content,7);content.addView(text(subtitle,14,MUTED,false));space(content,22);
+        status=text("",14,CLAY,false);status.setVisibility(View.GONE);content.addView(status);
+        if(signed){
+            nav=horizontal();nav.setBackgroundColor(WHITE);rule(root);
+            for(String n:new String[]{"Hoy","Clientes","Inmuebles","Visitas","Cuenta"}){
+                TextView item=text(n,12,n.equals(page)?GREEN:MUTED,n.equals(page));item.setGravity(Gravity.CENTER);
+                item.setOnClickListener(v->{if(busy||recorder!=null){notice("Terminá la operación actual.");return;}show(n);});
+                nav.addView(item,new LinearLayout.LayoutParams(0,dp(60),1));
+            }
+            root.addView(nav);
+        }
+        setContentView(root);root.requestApplyInsets();
+    }
+    private void notice(String s){if(status!=null){status.setText(s);status.setVisibility(View.VISIBLE);}Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
+    private void job(String label,Work work,Result result){
+        if(busy)return;busy=true;notice(label);
+        io.execute(()->{try{JSONObject data=work.run();ui.post(()->{
+            if(destroyed)return;busy=false;try{result.accept(data);}catch(Exception e){notice("No se pudo presentar la respuesta.");}
+        });}catch(Exception e){ui.post(()->{if(destroyed)return;busy=false;
+            notice(e instanceof ApiError?e.getMessage():"No se pudo conectar. Revisá tu conexión e intentá nuevamente.");
+        });}});
+    }
+    static final class ApiError extends IOException {ApiError(String s){super(s);}}
+    private JSONObject request(String method,String path,JSONObject data)throws Exception{
+        return requestBytes(method,path,data==null?null:data.toString().getBytes(StandardCharsets.UTF_8),"application/json");
+    }
+    private JSONObject requestBytes(String method,String path,byte[] data,String mime)throws Exception{
+        if(!path.startsWith("/api/"))throw new IOException("Invalid API path");
+        HttpsURLConnection c=(HttpsURLConnection)new URL(BASE+path).openConnection();
+        c.setInstanceFollowRedirects(false);c.setConnectTimeout(12000);c.setReadTimeout(90000);
+        c.setRequestMethod(method);c.setRequestProperty("Accept","application/json");
+        c.setRequestProperty("Origin",BASE);if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
+        try{
+            if(data!=null){c.setDoOutput(true);c.setRequestProperty("Content-Type",mime);c.setFixedLengthStreamingMode(data.length);
+                try(OutputStream o=c.getOutputStream()){o.write(data);}}
+            int code=c.getResponseCode();
+            InputStream raw=code>=400?c.getErrorStream():c.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream();
+            if(raw!=null)try(InputStream in=raw){byte[] buf=new byte[8192];int n;while((n=in.read(buf))!=-1){
+                if(out.size()+n>8*1024*1024)throw new IOException("Response limit");out.write(buf,0,n);}}
+            String body=out.toString("UTF-8");JSONObject response=new JSONObject(body);
+            if(code<200||code>=300)throw new ApiError(response.optString("error","Solicitud no disponible."));
+            for(Map.Entry<String,List<String>> h:c.getHeaderFields().entrySet()){
+                if("Set-Cookie".equalsIgnoreCase(h.getKey()))for(String val:h.getValue())
+                    if(val.startsWith("nexo_session="))cookie=val.split(";",2)[0];
+            }
+            return response;
+        }finally{c.disconnect();}
+    }
+    private static JSONObject obj(Object... args)throws JSONException{
+        JSONObject j=new JSONObject();for(int i=0;i<args.length;i+=2)j.put((String)args[i],args[i+1]);return j;
+    }
+    private static String enc(String v)throws Exception{return URLEncoder.encode(v,"UTF-8").replace("+","%20");}
+    private JSONArray rows(String key){JSONArray a=state.optJSONArray(key);return a==null?new JSONArray():a;}
+    private JSONObject find(String key,String id){for(int i=0;i<rows(key).length();i++){JSONObject r=rows(key).optJSONObject(i);if(r!=null&&id.equals(r.optString("id")))return r;}return new JSONObject();}
+    private String name(String key,String id,String field){return find(key,id).optString(field,"Sin asignar");}
+    private void login(){
+        logged=false;frame(false,"Tu jornada empieza aquí","Acceso exclusivo para asesores inmobiliarios.");
+        EditText user=field(content,"Usuario","",false,false);user.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        EditText pass=field(content,"Contraseña","",true,false);
+        action(content,"Iniciar sesión",true,()->{
+            String u=user.getText().toString().trim(),p=pass.getText().toString();
+            if(u.isEmpty()||p.isEmpty()){notice("Ingresá usuario y contraseña.");return;}
+            pass.setText("");
+            job("Conectando…",()->{JSONObject auth=request("POST","/api/auth/login",obj("username",u,"password",p));
+                JSONObject identity=auth.getJSONObject("user");
+                if(!"advisor".equals(identity.optString("role"))){
+                    try{request("POST","/api/auth/logout",obj());}finally{cookie="";}
+                    throw new ApiError("Esta aplicación es para agentes. Gerencia utiliza la web.");
                 }
-                return true;
-            }
-            @Override public void onReceivedSslError(WebView view,SslErrorHandler handler,SslError error) {
-                handler.cancel(); // never bypass certificate validation
-                if (error.getUrl() != null && trusted(Uri.parse(error.getUrl()))) showOffline();
-            }
-            @Override public void onReceivedError(WebView view,WebResourceRequest req,WebResourceError error) {
-                if (req.isForMainFrame()) showOffline();
-            }
-            @Override public void onReceivedHttpError(WebView view,WebResourceRequest req,WebResourceResponse error) {
-                if (req.isForMainFrame() && error.getStatusCode()>=500) showOffline();
-            }
+                return obj("profile",identity,"state",request("GET","/api/state",null));
+            },r->{profile=r.getJSONObject("profile");state=r.getJSONObject("state");logged=true;show("Hoy");});
         });
-        web.setWebChromeClient(new WebChromeClient() {
-            @Override public void onPermissionRequest(PermissionRequest req) {
-                runOnUiThread(() -> {
-                    String[] resources=req.getResources();
-                    if (!trusted(req.getOrigin()) || !trustedPage() || resources.length!=1
-                        || !PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0])) {
-                        req.deny(); return;
-                    }
-                    if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED) {
-                        req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-                    } else if (pendingMic==null) {
-                        pendingMic=req;
-                        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);
-                    } else req.deny();
-                });
-            }
-            @Override public void onPermissionRequestCanceled(PermissionRequest req) {
-                if (pendingMic==req) pendingMic=null;
-            }
-            @Override public boolean onShowFileChooser(WebView view,ValueCallback<Uri[]> callback,
-                                                       FileChooserParams params) {
-                // For pilot, system picker only. No broad storage permission.
-                if (!trustedPage()) { callback.onReceiveValue(null); return true; }
-                if (pendingFiles!=null) pendingFiles.onReceiveValue(null);
-                pendingFiles=callback;
-                Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);
-                pick.addCategory(Intent.CATEGORY_OPENABLE);
-                pick.setType("*/*");
-                pick.putExtra(Intent.EXTRA_MIME_TYPES,new String[]{"image/jpeg","image/png","image/webp",
-                    "audio/*","application/pdf"});
-                pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                try { startActivityForResult(pick,PICK); }
-                catch (Exception e) { pendingFiles.onReceiveValue(null);pendingFiles=null; }
-                return true;
-            }
-        });
-        web.setDownloadListener((url,agent,disposition,mime,length) ->
-            Toast.makeText(this,"Descarga de archivos: usá el panel web en Chrome.",Toast.LENGTH_LONG).show());
-        load();
+        space(content,12);content.addView(text("Nexo Inmobiliaria · Conexión segura",12,MUTED,false));
     }
-
-    private void load() {
-        offline.setVisibility(View.GONE);
-        web.loadUrl(START);
+    private void section(String name){space(content,14);content.addView(text(name,18,INK,true));space(content,10);}
+    private void row(String title,String subtitle,Runnable open){
+        LinearLayout line=horizontal();line.setPadding(dp(0),dp(12),dp(0),dp(12));
+        LinearLayout words=column();words.addView(text(title,16,INK,true));space(words,4);words.addView(text(subtitle,13,MUTED,false));
+        line.addView(words,new LinearLayout.LayoutParams(0,-2,1));
+        if(open!=null){line.addView(text("›",25,GREEN,false));line.setOnClickListener(v->{if(!busy)open.run();});line.setContentDescription(title+", "+subtitle);}
+        content.addView(line);rule(content);
     }
-    private void showOffline() { if (offline!=null) offline.setVisibility(View.VISIBLE); }
-
-    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results) {
-        super.onRequestPermissionsResult(code,permissions,results);
-        if (code==MIC && pendingMic!=null) {
-            PermissionRequest req=pendingMic;pendingMic=null;
-            if (results.length==1 && results[0]==PackageManager.PERMISSION_GRANTED
-                && trusted(req.getOrigin()) && trustedPage()) {
-                req.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});
-            } else req.deny();
+    private void refresh(String where){job("Actualizando cartera…",()->request("GET","/api/state",null),r->{state=r;show(where);});}
+    private void show(String where){
+        page=where;visit=null;sheet=null;
+        if(where.equals("Hoy")){
+            String date=new SimpleDateFormat("EEEE, d 'de' MMMM",new Locale("es","BO")).format(new Date());
+            frame(true,"Mi jornada",date+" · "+profile.optString("name"));
+            action(content,"Iniciar una visita",true,this::newVisit);
+            section("Agenda pendiente");
+            int count=0;
+            for(int i=0;i<rows("events").length();i++){JSONObject e=rows("events").optJSONObject(i);
+                if(e!=null&&"Pendiente".equals(e.optString("status"))){row(e.optString("title"),e.optString("date").replace("T"," · "),null);count++;}}
+            if(count==0)content.addView(text("No tenés actividades pendientes.",14,MUTED,false));
+            section("Continuar visitas");int drafts=0;
+            for(int i=0;i<rows("visits").length();i++){JSONObject v=rows("visits").optJSONObject(i);
+                if(v!=null&&"Borrador".equals(v.optString("status"))){row(name("clients",v.optString("clientId"),"name"),v.optString("date"),()->openVisit(v));drafts++;}}
+            if(drafts==0)content.addView(text("No hay visitas por revisar.",14,MUTED,false));
+        }else if(where.equals("Cuenta")){
+            frame(true,"Mi cuenta",profile.optString("name"));
+            content.addView(text(profile.optString("username"),17,INK,true));space(content,16);
+            action(content,"Actualizar información",false,()->refresh("Cuenta"));
+            action(content,"Cerrar sesión",false,()->job("Cerrando sesión…",()->{try{return request("POST","/api/auth/logout",obj());}finally{cookie="";}},r->{profile=new JSONObject();state=new JSONObject();login();}));
+        }else{
+            String key=where.equals("Clientes")?"clients":where.equals("Inmuebles")?"properties":"visits";
+            frame(true,where,"Cartera asignada · "+rows(key).length()+" registros");
+            action(content,where.equals("Visitas")?"Nueva visita":"Actualizar",where.equals("Visitas"),where.equals("Visitas")?this::newVisit:()->refresh(where));
+            for(int i=0;i<rows(key).length();i++){
+                JSONObject r=rows(key).optJSONObject(i);if(r==null)continue;
+                if(key.equals("visits"))row(name("clients",r.optString("clientId"),"name"),r.optString("status")+" · "+r.optString("date").replace("T"," "),()->openVisit(r));
+                else if(key.equals("clients"))row(r.optString("name"),r.optString("role")+" · "+r.optString("currency")+" "+r.optString("budget",""),()->detail(r,key));
+                else row(r.optString("title"),r.optString("zone")+" · "+r.optString("currency")+" "+r.optString("price",""),()->detail(r,key));
+            }
+            if(rows(key).length()==0)content.addView(text("Todavía no hay registros asignados.",14,MUTED,false));
         }
     }
-    @Override protected void onActivityResult(int code,int result,Intent data) {
-        super.onActivityResult(code,result,data);
-        if (code==PICK && pendingFiles!=null) {
-            ValueCallback<Uri[]> callback=pendingFiles;pendingFiles=null;
-            Uri selected=result==RESULT_OK && data!=null ? data.getData():null;
-            callback.onReceiveValue(selected!=null && "content".equals(selected.getScheme())
-                && trustedPage() ? new Uri[]{selected}:null);
+    private void detail(JSONObject r,String key){
+        frame(true,r.optString(key.equals("clients")?"name":"title"),key.equals("clients")?"Ficha del cliente":"Ficha del inmueble");
+        for(String[] f:key.equals("clients")?new String[][]{{"role","Tipo"},{"phone","Teléfono"},{"email","Correo"},{"budget","Presupuesto"},{"zones","Zonas"},{"needs","Necesidades"},{"notes","Notas"}}:
+            new String[][]{{"zone","Zona"},{"address","Dirección"},{"operation","Operación"},{"price","Precio"},{"currency","Moneda"},{"area","Superficie"},{"bedrooms","Dormitorios"},{"status","Estado"},{"description","Descripción"}}){
+            String val=r.optString(f[0],"");if(!val.isEmpty()&&!val.equals("null"))row(f[1],val,null);
         }
+        space(content,16);action(content,"Volver",false,()->show(page));
     }
-    @Override public void onBackPressed() {
-        if (web!=null && web.canGoBack()) { web.goBack();return; }
-        new AlertDialog.Builder(this).setMessage("¿Salir de Nexo? Terminá la grabación antes de salir.")
-            .setNegativeButton("Cancelar",null).setPositiveButton("Salir",(d,w)->finish()).show();
+    private Spinner choices(String key,String label,String field){
+        content.addView(text(label,13,MUTED,true));space(content,6);
+        Spinner s=new Spinner(this);List<String> labels=new ArrayList<>();
+        for(int i=0;i<rows(key).length();i++)labels.add(rows(key).optJSONObject(i).optString(field));
+        ArrayAdapter<String> a=new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,labels);s.setAdapter(a);
+        s.setBackground(bg(WHITE,LINE,7));content.addView(s,new LinearLayout.LayoutParams(-1,dp(54)));space(content,16);return s;
     }
-    @Override protected void onDestroy() {
-        if (pendingMic!=null) { pendingMic.deny();pendingMic=null; }
-        if (pendingFiles!=null) { pendingFiles.onReceiveValue(null);pendingFiles=null; }
-        CookieManager.getInstance().flush();
-        if (web!=null) { web.stopLoading();web.destroy();web=null; }
-        super.onDestroy();
+    private void newVisit(){
+        if(rows("clients").length()==0||rows("properties").length()==0){notice("Gerencia debe asignarte un cliente y un inmueble.");return;}
+        page="Visitas";frame(true,"Nueva visita","Seleccioná el cliente y el inmueble.");
+        Spinner c=choices("clients","Cliente","name"),p=choices("properties","Inmueble","title");
+        action(content,"Crear visita",true,()->job("Creando visita…",()->request("POST","/api/visits",
+            obj("clientId",rows("clients").getJSONObject(c.getSelectedItemPosition()).getString("id"),
+            "propertyId",rows("properties").getJSONObject(p.getSelectedItemPosition()).getString("id"),
+            "date",new SimpleDateFormat("yyyy-MM-dd'T'HH:mm",Locale.US).format(new Date()),"transcript","")),this::openVisit));
     }
+    private void openVisit(JSONObject v){
+        page="Visitas";visit=v;sheet=v.optJSONObject("sheet");
+        frame(true,name("clients",v.optString("clientId"),"name"),name("properties",v.optString("propertyId"),"title")+" · "+v.optString("status"));
+        if("Confirmada".equals(v.optString("status"))){content.addView(text(sheet==null?"Hoja confirmada":sheet.optString("summary"),16,INK,false));return;}
+        consent=new CheckBox(this);consent.setText("Las personas presentes autorizan la grabación.");consent.setTextColor(INK);content.addView(consent);space(content,10);
+        action(content,recorder==null?"Grabar conversación":"Detener grabación",true,this::toggleRecord);
+        if(!v.optString("audioId","").isEmpty()&&!v.isNull("audioId"))action(content,"Transcribir audio",false,this::transcribe);
+        transcript=field(content,"Transcripción / notas",v.optString("transcript",""),false,true);
+        action(content,"Guardar borrador",false,()->saveText(false));
+        action(content,"Preparar hoja de visita",true,()->saveText(true));
+        if(sheet!=null)action(content,"Revisar hoja existente",false,()->review(sheet));
+    }
+    private void toggleRecord(){
+        if(recorder!=null){finishRecord();return;}
+        if(!consent.isChecked()){notice("Confirmá el consentimiento antes de grabar.");return;}
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED){
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},MIC);return;}
+        JSONObject target=visit;
+        job("Registrando autorización…",()->request("PATCH","/api/visits/"+enc(target.getString("id")),
+            obj("recordingConsentAt",new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX",Locale.US).format(new Date()))),r->{
+                visit=r;try{
+                    recording=File.createTempFile("visit-",".m4a",getFilesDir());recordingVisit=r.getString("id");
+                    recorder=Build.VERSION.SDK_INT>=31?new MediaRecorder(this):new MediaRecorder();
+                    recorder.setAudioSource(MediaRecorder.AudioSource.MIC);recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                    recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);recorder.setAudioEncodingBitRate(64000);
+                    recorder.setMaxFileSize(24L*1024*1024);recorder.setMaxDuration(30*60*1000);
+                    recorder.setOutputFile(recording.getAbsolutePath());recorder.prepare();recorder.start();
+                    getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    frame(true,"Grabando visita","Mantené Nexo abierto. La conversación se guarda al detener.");
+                    action(content,"Detener y guardar",true,this::finishRecord);
+                }catch(Exception e){if(recorder!=null)recorder.release();recorder=null;notice("No se pudo iniciar el micrófono.");}
+            });
+    }
+    private void finishRecord(){
+        if(recorder==null)return;
+        try{recorder.stop();}catch(RuntimeException e){notice("Grabación demasiado corta o interrumpida.");}
+        finally{recorder.release();recorder=null;getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);}
+        uploadRecording();
+    }
+    private void uploadRecording(){
+        File f=recording;String vid=recordingVisit;
+        if(f==null||!f.isFile()||f.length()==0||f.length()>25L*1024*1024){notice("Audio no válido. Revisá la visita.");return;}
+        job("Guardando grabación…",()->{
+            byte[] bytes=java.nio.file.Files.readAllBytes(f.toPath());
+            JSONObject a=requestBytes("POST","/api/files?recordId="+enc(vid)+"&name=visita.m4a",bytes,"audio/mp4");
+            JSONObject result=request("PATCH","/api/visits/"+enc(vid),obj("audioId",a.getString("id"),"transcriptionJobId",JSONObject.NULL));
+            f.delete();return result;
+        },v->{recording=null;recordingVisit="";openVisit(v);notice("Grabación guardada. Podés transcribirla.");});
+        action(content,"Reintentar audio guardado",false,this::uploadRecording);
+    }
+    private void transcribe(){
+        JSONObject v=visit;
+        job("Transcribiendo con el servidor…",()->{
+            String vid=enc(v.getString("id"));String jid=v.optString("transcriptionJobId","");
+            if(jid.isEmpty()||v.isNull("transcriptionJobId")){
+                jid=request("POST","/api/transcribe",obj("fileId",v.getString("audioId"))).getString("jobId");
+                request("PATCH","/api/visits/"+vid,obj("transcriptionJobId",jid));
+            }
+            for(int i=0;i<60;i++){
+                JSONObject t=request("GET","/api/transcribe/"+enc(jid),null);
+                if("completed".equals(t.optString("status")))return request("PATCH","/api/visits/"+vid,obj(
+                    "transcript",t.optString("text"),"transcriptSource","audio","transcriptionJobId",JSONObject.NULL));
+                if("error".equals(t.optString("status"))){
+                    request("PATCH","/api/visits/"+vid,obj("transcriptionJobId",JSONObject.NULL));throw new ApiError("No se pudo transcribir. El audio sigue guardado.");}
+                Thread.sleep(2500);
+            }
+            throw new ApiError("El trabajo sigue pendiente. Actualizá visitas para consultar su estado.");
+        },this::openVisit);
+    }
+    private void saveText(boolean analyse){
+        JSONObject v=visit;String value=transcript.getText().toString().trim();
+        if(analyse&&value.length()<15){notice("Agregá una transcripción de al menos 15 caracteres.");return;}
+        job(analyse?"Preparando hoja…":"Guardando…",()->{
+            JSONObject saved=request("PATCH","/api/visits/"+enc(v.getString("id")),obj("transcript",value));
+            if(!analyse)return obj("visit",saved);
+            return obj("visit",saved,"sheet",request("POST","/api/analyse",obj("text",value)).getJSONObject("sheet"));
+        },r->{visit=r.getJSONObject("visit");JSONObject draft=r.optJSONObject("sheet");if(draft==null)openVisit(visit);else review(draft);});
+    }
+    private void review(JSONObject draft){
+        JSONObject target=visit;
+        frame(true,"Revisar hoja","Verificá la información antes de incorporarla al historial.");
+        LinkedHashMap<String,EditText> edits=new LinkedHashMap<>();
+        for(String[] f:new String[][]{{"summary","Resumen"},{"needs","Necesidades"},{"zones","Zonas"},{"likes","Le gustó"},{"objections","Objeciones"},{"questions","Preguntas"},{"agreements","Acuerdos"},{"nextStep","Próximo paso"},{"followUp","Fecha de seguimiento (AAAA-MM-DD)"}}){
+            Object x=draft.opt(f[0]);String value=x==null||x==JSONObject.NULL?"":x.toString();
+            if(x instanceof JSONArray){List<String> lines=new ArrayList<>();JSONArray a=(JSONArray)x;for(int i=0;i<a.length();i++)lines.add(a.optString(i));value=String.join("\n",lines);}
+            edits.put(f[0],field(content,f[1],value,false,!f[0].equals("followUp")));
+        }
+        content.addView(text("Presupuesto detectado: "+draft.optString("currency","")+" "+draft.optString("budget","Sin definir"),14,MUTED,false));space(content,12);
+        CheckBox follow=new CheckBox(this);follow.setText("Crear seguimiento en agenda");content.addView(follow);
+        action(content,"Confirmar hoja",true,()->{
+            try{
+                for(Map.Entry<String,EditText> e:edits.entrySet()){
+                    String val=e.getValue().getText().toString().trim(),key=e.getKey();
+                    if(Arrays.asList("needs","zones","likes","objections","questions","agreements").contains(key)){
+                        JSONArray a=new JSONArray();for(String line:val.split("\n"))if(!line.trim().isEmpty())a.put(line.trim());draft.put(key,a);
+                    }else draft.put(key,val.isEmpty()?JSONObject.NULL:val);
+                }
+                boolean create=follow.isChecked();
+                if(create&&(!draft.optString("followUp","").matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")||draft.isNull("nextStep"))){notice("Completá fecha y próximo paso.");return;}
+                new AlertDialog.Builder(this).setTitle("Confirmar visita").setMessage("La hoja quedará en el historial de gerencia y ya no podrá editarse.")
+                    .setNegativeButton("Revisar",null).setPositiveButton("Confirmar",(d,w)->job("Confirmando…",()->request("POST","/api/visits/"+enc(target.getString("id"))+"/confirm",
+                    obj("sheet",draft,"updateClient",false,"createFollowUp",create)),v->refresh("Visitas"))).show();
+            }catch(JSONException e){notice("Revisá los campos.");}
+        });
+        action(content,"Volver al borrador",false,()->openVisit(target));
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] p,int[] r){super.onRequestPermissionsResult(code,p,r);if(code==MIC)notice(r.length==1&&r[0]==PackageManager.PERMISSION_GRANTED?"Micrófono autorizado. Tocá Grabar conversación.":"Permiso de micrófono denegado.");}
+    @Override public void onBackPressed(){if(recorder!=null||busy){notice("Terminá la operación actual.");return;}if(logged)show("Hoy");else super.onBackPressed();}
+    @Override protected void onStop(){super.onStop();if(recorder!=null)finishRecord();}
+    @Override protected void onDestroy(){destroyed=true;if(recorder!=null){try{recorder.stop();}catch(Exception ignored){}recorder.release();recorder=null;}io.shutdown();super.onDestroy();}
 }
