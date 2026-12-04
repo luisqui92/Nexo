@@ -363,3 +363,6 @@ No subir snapshots, archivos privados ni credenciales a GitHub.
 
 ## Fase 13C — Desarrollo completo en localhost
 - CI 13B aprobada (47380970883). Por decisión del usuario se pospone AWS. Compose separado solo PostgreSQL 16, volumen persistente y puerto 55432 loopback, script local de setup/start/status/stop-db. Genera credenciales privadas, bootstrap con historial, login limitado, agencia de prueba y cupos sin IA. API solo 8081 loopback, Basic y sesiones. No usa SQLite, AWS, S3, OpenAI, main ni dominio. Guía deploy/CORE-V2-LOCAL.md. Prueba de generación y conservación de claves; CI pendiente, Docker/PC del usuario no verificados. Siguiente frontend Gerencia nativo web contra Core v2; después APK variante local y pruebas integrales.
+
+### Corrección CI 13C
+- Run 47422172760: 2/4. FastAPI y PostgreSQL ASGI fallan dentro de fastapi.telemetry._asgi por cambio en firma de get_logger. Comparación de pip logs con run verde 47380970883: FastAPI 0.165.0 y demás dependencias iguales; opentelemetry-api pasó de 1.45.3 a 1.46.0. Fijar 1.45.3 (versión previamente aprobada) en requirements-api.txt; no omitir pruebas ni cambiar autenticación. Nueva validación pendiente; frontend todavía no modificado.
