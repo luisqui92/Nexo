@@ -20,10 +20,10 @@ from .pool import build_pool
 
 
 def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
-               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False, media_store=None, enable_agent_auth=False):
+               pool_max_size=4, pool_timeout=2.0, enable_client_writes=False, media_store=None, enable_agent_auth=False, enable_manager_auth=False):
     if (db_path is None) == (postgres_dsn is None):
         raise ValueError('Configure exactly one laboratory database')
-    if enable_agent_auth and postgres_dsn is None:
+    if (enable_agent_auth or enable_manager_auth) and postgres_dsn is None:
         raise ValueError('Agent authentication requires PostgreSQL laboratory')
     if enable_client_writes and postgres_dsn is None:
         raise ValueError('Client writes require PostgreSQL laboratory')
@@ -124,7 +124,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             # Never expose DB paths, queries, or private row contents.
             return error(503, 'Datos temporalmente no disponibles')
 
-    if enable_agent_auth:
+    if enable_agent_auth or enable_manager_auth:
         import asyncio
         from . import agent_auth
         login_slots=asyncio.Semaphore(2)
@@ -138,8 +138,7 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
             if origin and origin!=f'{request.url.scheme}://{request.url.netloc}':
                 return error(403,'Origen no autorizado')
 
-        @app.post('/api/v2/auth/agent-login')
-        async def agent_login(request: Request):
+        async def login_route(request: Request,manager=False):
             denied=auth_gate(request)
             if denied is not None: return denied
             if request.headers.get('Content-Type','').split(';')[0].strip().lower()!='application/json':
@@ -154,30 +153,95 @@ def create_app(db_path=None, *, postgres_dsn=None, basic_password=None,
                             raw.extend(chunk)
                     body=json.loads(raw)
                     if not isinstance(body,dict): raise ValueError()
-                    user,token=await run_in_threadpool(agent_auth.login,app.state.pg_pool,body)
+                    user,token=await run_in_threadpool(agent_auth.login,app.state.pg_pool,body,manager=manager)
                     return JSONResponse({'user':user},headers={'Set-Cookie':agent_auth.cookie(token)})
                 except (ValueError,UnicodeError): return error(400,'Datos de acceso inválidos')
                 except TimeoutError: return error(408,'Solicitud incompleta')
                 except accounts.AccessError as exc: return error(exc.status,str(exc))
                 except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
 
-        @app.get('/api/v2/auth/agent-me')
-        def agent_me(request: Request):
+        def profile_route(request,manager=False):
             denied=auth_gate(request)
             if denied is not None: return denied
-            try: return {'user':agent_auth.profile(app.state.pg_pool,request.headers)}
+            try: return {'user':agent_auth.profile(app.state.pg_pool,request.headers,manager=manager)}
             except accounts.AccessError as exc: return error(exc.status,str(exc))
             except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
 
-        @app.post('/api/v2/auth/agent-logout')
-        def agent_logout(request: Request):
+        def logout_route(request,manager=False):
             denied=auth_gate(request)
             if denied is not None: return denied
             try:
-                return JSONResponse(agent_auth.logout(app.state.pg_pool,request.headers),
+                return JSONResponse(agent_auth.logout(app.state.pg_pool,request.headers,manager=manager),
                                     headers={'Set-Cookie':agent_auth.cookie('')})
             except accounts.AccessError as exc: return error(exc.status,str(exc))
             except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+        if enable_agent_auth:
+            @app.post('/api/v2/auth/agent-login')
+            async def agent_login(request: Request):
+                return await login_route(request)
+            @app.get('/api/v2/auth/agent-me')
+            def agent_me(request: Request):
+                return profile_route(request)
+            @app.post('/api/v2/auth/agent-logout')
+            def agent_logout(request: Request):
+                return logout_route(request)
+
+        if enable_manager_auth:
+            from . import manager_team
+            @app.post('/api/v2/auth/manager-login')
+            async def manager_login(request: Request):
+                return await login_route(request,True)
+            @app.get('/api/v2/auth/manager-me')
+            def manager_me(request: Request):
+                return profile_route(request,True)
+            @app.post('/api/v2/auth/manager-logout')
+            def manager_logout(request: Request):
+                return logout_route(request,True)
+
+            @app.get('/api/v2/team/advisors')
+            def advisors(request: Request,after: str='',limit: int=25):
+                denied=auth_gate(request)
+                if denied is not None: return denied
+                try: return manager_team.list_team(app.state.pg_pool,request.headers,after,limit)
+                except accounts.AccessError as exc: return error(exc.status,str(exc))
+                except ValueError: return error(400,'Datos inválidos')
+                except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+            async def team_change(request,rid=None,reset=False):
+                denied=auth_gate(request)
+                if denied is not None: return denied
+                if request.headers.get('Content-Type','').split(';')[0].strip().lower()!='application/json':
+                    return error(415,'Formato no permitido')
+                if login_slots.locked(): return error(429,'Demasiadas solicitudes simultáneas')
+                async with login_slots:
+                    try:
+                        raw=bytearray()
+                        async with asyncio.timeout(10):
+                            async for chunk in request.stream():
+                                if len(raw)+len(chunk)>4096: return error(413,'Solicitud demasiado grande')
+                                raw.extend(chunk)
+                        body=json.loads(raw)
+                        if not isinstance(body,dict): raise ValueError()
+                        if rid is None:
+                            item=await run_in_threadpool(manager_team.add_advisor,app.state.pg_pool,request.headers,body)
+                            return JSONResponse({'item':item},status_code=201)
+                        item=await run_in_threadpool(manager_team.change_advisor,app.state.pg_pool,request.headers,rid,body,reset=reset)
+                        return {'item':item}
+                    except (ValueError,UnicodeError): return error(400,'Datos inválidos')
+                    except TimeoutError: return error(408,'Solicitud incompleta')
+                    except accounts.AccessError as exc: return error(exc.status,str(exc))
+                    except DatabaseUnavailable: return error(503,'Datos temporalmente no disponibles')
+
+            @app.post('/api/v2/team/advisors')
+            async def add_advisor(request: Request):
+                return await team_change(request)
+            @app.patch('/api/v2/team/advisors/{rid}/status')
+            async def advisor_status(rid: str,request: Request):
+                return await team_change(request,rid)
+            @app.post('/api/v2/team/advisors/{rid}/password')
+            async def advisor_password(rid: str,request: Request):
+                return await team_change(request,rid,True)
 
     if enable_client_writes:
         from .client_write import client_record

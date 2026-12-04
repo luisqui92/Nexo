@@ -22,7 +22,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0006_client_assignment.sql','0007_property_edit.sql','0008_property_create.sql','0009_property_relationships.sql','0010_visit_drafts.sql','0011_visit_confirmation.sql','0012_operations.sql','0013_events.sql','0021_agent_auth.sql','0023_manager_auth_team.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
@@ -37,7 +37,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
             owner.execute('GRANT nexo_authenticator,nexo_client_writer TO nexo_auth_test')
         try:
             dsn=make_conninfo(DSN,user='nexo_auth_test',password='ci-auth-only-password')
-            app=create_app(postgres_dsn=dsn,enable_agent_auth=True,enable_client_writes=True,pool_max_size=2)
+            app=create_app(postgres_dsn=dsn,enable_agent_auth=True,enable_manager_auth=True,enable_client_writes=True,pool_max_size=2)
             login='/api/v2/auth/agent-login'
             async with app.router.lifespan_context(app),AsyncClient(transport=ASGITransport(app=app),base_url='http://localhost') as c:
                 for name in ('admin','solo','missing'):
@@ -126,6 +126,61 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                     json={'title':'Recordatorio','date':'2026-12-04T12:00','type':'Otro','status':'Pendiente'})
                 self.assertEqual(standalone.status_code,201,standalone.text)
                 self.assertEqual(standalone.json()['item']['advisorId'],'ana')
+                manager_login='/api/v2/auth/manager-login'
+                self.assertEqual((await c.post(manager_login,json={'username':'ana','password':password})).status_code,401)
+                manager=await c.post(manager_login,json={'username':'admin','password':password})
+                self.assertEqual(manager.status_code,200,manager.text)
+                self.assertEqual(manager.json()['user']['role'],'admin')
+                mh={'Cookie':manager.headers['set-cookie'].split(';',1)[0]}
+                self.assertEqual((await c.get('/api/v2/auth/manager-me',headers=mh)).json(),manager.json())
+                self.assertEqual((await c.get('/api/v2/auth/agent-me',headers=mh)).status_code,401)
+                team='/api/v2/team/advisors'
+                self.assertEqual((await c.get(team,headers=auth)).status_code,403)
+                self.assertEqual((await c.get(team)).status_code,401)
+                page=await c.get(team+'?limit=1',headers=mh)
+                self.assertEqual(page.status_code,200,page.text)
+                self.assertEqual([x['id'] for x in page.json()['items']],['ana'])
+                tail=await c.get(team+'?after='+page.json()['nextCursor'],headers=mh)
+                self.assertEqual([x['id'] for x in tail.json()['items']],['bruno'])
+                self.assertEqual((await c.get(team+'?limit=101',headers=mh)).status_code,400)
+                new_account={'username':'newadvisor','name':'Asesor nuevo','password':'new-fixture-password'}
+                self.assertIn((await c.post(team,headers=auth,json=new_account)).status_code,(401,403))
+                self.assertEqual((await c.post(team,headers=mh,json={**new_account,'role':'admin'})).status_code,400)
+                self.assertEqual((await c.post(team,headers={**mh,'Origin':'https://foreign.example'},json=new_account)).status_code,403)
+                created=await c.post(team,headers=mh,json=new_account)
+                self.assertEqual(created.status_code,201,created.text)
+                advisor=created.json()['item'];aid=advisor['id']
+                self.assertEqual((advisor['workspaceId'],advisor['role'],advisor['active']),('a','advisor',True))
+                self.assertNotIn('password_hash',advisor);self.assertNotIn('salt',advisor)
+                self.assertEqual((await c.post(team,headers=mh,json=new_account)).status_code,409)
+                self.assertEqual((await c.patch(team+'/other/status',headers=mh,json={'active':False})).status_code,404)
+                self.assertEqual((await c.patch(team+'/admin/status',headers=mh,json={'active':False})).status_code,404)
+                target=team+'/'+aid
+                first=await c.post(login,json={'username':'newadvisor','password':new_account['password']})
+                self.assertEqual(first.status_code,200,first.text)
+                first_cookie={'Cookie':first.headers['set-cookie'].split(';',1)[0]}
+                reset=await c.post(target+'/password',headers=mh,json={'password':'replacement-fixture-password'})
+                self.assertEqual(reset.status_code,200,reset.text)
+                self.assertEqual((await c.get(me,headers=first_cookie)).status_code,401)
+                self.assertEqual((await c.get(url,headers=first_cookie)).status_code,401)
+                self.assertEqual((await c.post(login,json={'username':'newadvisor','password':new_account['password']})).status_code,401)
+                second=await c.post(login,json={'username':'newadvisor','password':'replacement-fixture-password'})
+                self.assertEqual(second.status_code,200,second.text)
+                second_cookie={'Cookie':second.headers['set-cookie'].split(';',1)[0]}
+                disabled=await c.patch(target+'/status',headers=mh,json={'active':False})
+                self.assertEqual(disabled.status_code,200,disabled.text)
+                self.assertFalse(disabled.json()['item']['active'])
+                self.assertEqual((await c.get(me,headers=second_cookie)).status_code,401)
+                self.assertEqual((await c.post(login,json={'username':'newadvisor','password':'replacement-fixture-password'})).status_code,401)
+                activated=await c.patch(target+'/status',headers=mh,json={'active':True})
+                self.assertEqual(activated.status_code,200,activated.text)
+                self.assertEqual((await c.get(me,headers=second_cookie)).status_code,401)
+                self.assertEqual((await c.post(login,json={'username':'newadvisor','password':'replacement-fixture-password'})).status_code,200)
+                self.assertEqual((await c.post('/api/v2/auth/manager-logout',headers=mh)).status_code,200)
+                self.assertEqual((await c.get('/api/v2/auth/manager-me',headers=mh)).status_code,401)
+                with psycopg.connect(DSN) as owner:
+                    self.assertEqual(owner.execute("SELECT action FROM nexo.audit WHERE record_id=%s ORDER BY id",(aid,)).fetchall(),
+                        [('create_advisor_v2',),('reset_advisor_password_v2',),('deactivate_advisor_v2',),('activate_advisor_v2',)])
                 with psycopg.connect(DSN) as owner:
                     owner.execute("UPDATE nexo.users SET active=0 WHERE id='ana'")
                 self.assertEqual((await c.get(me,headers=auth)).status_code,401)

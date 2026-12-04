@@ -15,17 +15,25 @@ def query(pool,sql,args):
             conn.execute("SET LOCAL statement_timeout = '5s'")
             conn.execute('SET LOCAL ROLE nexo_authenticator')
             return conn.execute(sql,args).fetchone()
-    except (psycopg.Error,PoolTimeout,PoolClosed,TooManyRequests):
+    except psycopg.Error as exc:
+        errors={'NX400':(400,'Datos inválidos'),'NX403':(403,'Acceso de gerencia requerido'),
+                'NX404':(404,'Registro no encontrado'),'NX409':(409,'La solicitud entra en conflicto con un registro existente.')}
+        if exc.sqlstate in errors:
+            status,message=errors[exc.sqlstate]
+            raise accounts.AccessError(message,status) from None
+        raise DatabaseUnavailable('Datos temporalmente no disponibles') from None
+    except (PoolTimeout,PoolClosed,TooManyRequests):
         raise DatabaseUnavailable('Datos temporalmente no disponibles') from None
 
-def login(pool,body):
+def login(pool,body,*,manager=False):
     if set(body)!={'username','password'} or not isinstance(body['username'],str) or not isinstance(body['password'],str):
         raise ValueError('Datos de acceso inválidos')
     name=body['username'].strip().lower()
     password=body['password']
     if not re.fullmatch(r'[a-z0-9_.@-]{1,60}',name) or not 1<=len(password)<=256:
         raise ValueError('Datos de acceso inválidos')
-    allowed,uid,digest,salt=query(pool,'SELECT * FROM nexo.agent_login_probe(%s)',(name,))
+    prefix='manager' if manager else 'agent'
+    allowed,uid,digest,salt=query(pool,f'SELECT * FROM nexo.{prefix}_login_probe(%s)',(name,))
     if not allowed:
         raise accounts.AccessError('Demasiados intentos. Volvé a intentar más tarde.',429)
     good_format=bool(uid and isinstance(digest,str) and re.fullmatch(r'[0-9a-f]{64}',digest)
@@ -36,7 +44,7 @@ def login(pool,body):
     if not good_format or not valid:
         raise accounts.AccessError('Usuario o contraseña incorrectos.',401)
     token=secrets.token_urlsafe(32)
-    profile=query(pool,'SELECT nexo.agent_issue_session(%s,%s,%s,%s)',
+    profile=query(pool,f'SELECT nexo.{prefix}_issue_session(%s,%s,%s,%s)',
                   (uid,digest,salt,accounts.token_hash(token)))[0]
     if profile is None:
         raise accounts.AccessError('Usuario o contraseña incorrectos.',401)
@@ -48,13 +56,15 @@ def token_digest(headers):
         raise accounts.AccessError('Iniciá sesión para abrir tu panel.',401)
     return accounts.token_hash(token)
 
-def profile(pool,headers):
-    user=query(pool,'SELECT nexo.agent_session_profile(%s)',(token_digest(headers),))[0]
+def profile(pool,headers,*,manager=False):
+    prefix='manager' if manager else 'agent'
+    user=query(pool,f'SELECT nexo.{prefix}_session_profile(%s)',(token_digest(headers),))[0]
     if user is None: raise accounts.AccessError('Iniciá sesión para abrir tu panel.',401)
     return user
 
-def logout(pool,headers):
-    query(pool,'SELECT nexo.agent_revoke_session(%s)',(token_digest(headers),))
+def logout(pool,headers,*,manager=False):
+    prefix='manager' if manager else 'agent'
+    query(pool,f'SELECT nexo.{prefix}_revoke_session(%s)',(token_digest(headers),))
     return {'ok':True}
 
 def cookie(token):
