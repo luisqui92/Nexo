@@ -49,7 +49,10 @@ public final class MainActivity extends Activity {
     private JSONObject sheet;
     private EditText transcript;
     private CheckBox consent;
-    private static final int MIC=21;
+    private static final int MIC=21, PICK_ATTACHMENT=41;
+    private String attachmentKind="",attachmentParent="",attachmentOwner="",attachmentKey="";
+    private android.net.Uri attachmentUri;
+    private String attachmentName="",attachmentMime="";
 
     interface Work { JSONObject run() throws Exception; }
     interface Result { void accept(JSONObject value) throws Exception; }
@@ -223,7 +226,7 @@ public final class MainActivity extends Activity {
             content.addView(text(profile.optString("username"),17,INK,true));space(content,16);
             showPendingAudio();
             action(content,"Actualizar información",false,()->refresh("Cuenta"));
-            action(content,"Cerrar sesión",false,()->job("Cerrando sesión…",()->{try{return request("POST","/api/auth/logout",obj());}finally{cookie="";}},r->{profile=new JSONObject();state=new JSONObject();login();}));
+            action(content,"Cerrar sesión",false,()->job("Cerrando sesión…",()->{try{return request("POST","/api/auth/logout",obj());}finally{cookie="";}},r->{clearAttachment();profile=new JSONObject();state=new JSONObject();login();}));
         }else{
             String key=where.equals("Clientes")?"clients":where.equals("Inmuebles")?"properties":"visits";
             frame(true,where,key.equals("visits")?"Historial de tus conversaciones":"Tu cartera asignada");
@@ -442,6 +445,9 @@ public final class MainActivity extends Activity {
             action(content,"Editar expediente",true,()->clientForm(r));
             action(content,"Oportunidades del cliente",false,()->operations(r.optString("id")));
             action(content,"Buscar inmuebles compatibles",false,()->matches(r));
+            attachmentSection("clients",r.optString("id"),true);
+        }else{
+            attachmentSection("properties",r.optString("id"),false);
         }
         action(content,"Volver",false,()->show(page));
     }
@@ -468,7 +474,7 @@ public final class MainActivity extends Activity {
     private void openVisit(JSONObject v){
         upsertVisit(v);page="Visitas";visit=v;sheet=v.optJSONObject("sheet");
         frame(true,name("clients",v.optString("clientId"),"name"),name("properties",v.optString("propertyId"),"title")+" · "+v.optString("status"));
-        if("Confirmada".equals(v.optString("status"))){content.addView(text(sheet==null?"Hoja confirmada":sheet.optString("summary"),16,INK,false));return;}
+        if("Confirmada".equals(v.optString("status"))){content.addView(text(sheet==null?"Hoja confirmada":sheet.optString("summary"),16,INK,false));attachmentSection("visits",v.optString("id"),false);action(content,"Volver",false,()->show("Visitas"));return;}
         consent=new CheckBox(this);consent.setText("Las personas presentes autorizan la grabación.");consent.setTextColor(INK);content.addView(consent);space(content,10);
         if(v.isNull("audioId")||v.optString("audioId").isEmpty()){
             if(pendingForVisit(v.optString("id")))action(content,"Ver grabación pendiente",true,()->show("Hoy"));
@@ -479,6 +485,85 @@ public final class MainActivity extends Activity {
         action(content,"Guardar borrador",false,()->saveText(false));
         if(!pendingForVisit(v.optString("id")))action(content,"Preparar hoja de visita",true,()->saveText(true));
         if(sheet!=null&&!pendingForVisit(v.optString("id")))action(content,"Revisar hoja existente",false,()->review(sheet));
+        attachmentSection("visits",v.optString("id"),true);
+    }
+    private void attachmentSection(String kind,String id,boolean writable){
+        section("Documentos y fotografías");
+        JSONArray files=rows("files");boolean found=false;
+        for(int i=0;i<files.length();i++){
+            JSONObject f=files.optJSONObject(i);if(f==null||!id.equals(f.optString("record_id")))continue;
+            String mime=f.optString("mime");
+            if(!Arrays.asList("application/pdf","image/jpeg","image/png","image/webp").contains(mime))continue;
+            found=true;row(f.optString("filename"),mime.equals("application/pdf")?"Documento PDF":"Fotografía",null);
+        }
+        if(!found)content.addView(text("Sin documentos adjuntos.",14,MUTED,false));
+        space(content,12);
+        if(writable){
+            if(attachmentUri!=null&&id.equals(attachmentParent)&&kind.equals(attachmentKind)&&ownerPrefix().equals(attachmentOwner)){
+                action(content,"Reintentar adjunto seleccionado",true,this::sendAttachment);
+                action(content,"Descartar selección",false,()->{clearAttachment();reopenAttachment(kind,id);});
+            }
+            action(content,"Adjuntar foto o PDF",false,()->chooseAttachment(kind,id));
+        }
+    }
+    private void clearAttachment(){
+        attachmentUri=null;attachmentKind="";attachmentParent="";attachmentOwner="";attachmentKey="";attachmentName="";attachmentMime="";
+    }
+    private void chooseAttachment(String kind,String id){
+        if(!logged||(!kind.equals("clients")&&!kind.equals("visits"))||id.isEmpty())return;
+        if(attachmentUri!=null){notice("Terminá o descartá el adjunto seleccionado antes de elegir otro.");return;}
+        if(kind.equals("visits")&&transcript!=null&&visit!=null&&id.equals(visit.optString("id"))&&!transcript.getText().toString().trim().equals(visit.optString("transcript","").trim())){notice("Guardá primero la transcripción o las notas de esta visita.");return;}
+        attachmentKind=kind;attachmentParent=id;attachmentOwner=ownerPrefix();
+        android.content.Intent intent=new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");intent.putExtra(android.content.Intent.EXTRA_MIME_TYPES,new String[]{"application/pdf","image/jpeg","image/png","image/webp"});
+        intent.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{startActivityForResult(intent,PICK_ATTACHMENT);}catch(Exception e){clearAttachment();notice("No se pudo abrir el selector de archivos.");}
+    }
+    @Override protected void onActivityResult(int code,int result,android.content.Intent data){
+        super.onActivityResult(code,result,data);
+        if(code!=PICK_ATTACHMENT)return;
+        if(result!=RESULT_OK||data==null||data.getData()==null||!logged||!ownerPrefix().equals(attachmentOwner)){clearAttachment();return;}
+        android.net.Uri uri=data.getData();
+        if(!"content".equals(uri.getScheme())){clearAttachment();notice("Seleccioná un archivo desde Android.");return;}
+        String mime=getContentResolver().getType(uri);
+        if(!Arrays.asList("application/pdf","image/jpeg","image/png","image/webp").contains(mime)){
+            clearAttachment();notice("Formato no admitido. Usá PDF, JPEG, PNG o WebP.");return;
+        }
+        String filename="adjunto";
+        try(android.database.Cursor cursor=getContentResolver().query(uri,new String[]{android.provider.OpenableColumns.DISPLAY_NAME},null,null,null)){
+            if(cursor!=null&&cursor.moveToFirst()&&!cursor.isNull(0))filename=cursor.getString(0);
+        }catch(Exception ignored){}
+        attachmentUri=uri;attachmentMime=mime;attachmentName=filename;attachmentKey=UUID.randomUUID().toString();
+        new AlertDialog.Builder(this).setTitle("Adjuntar archivo").setMessage("Confirmá que tenés autorización para compartir este archivo con gerencia.")
+            .setNegativeButton("Cancelar",(d,w)->clearAttachment()).setPositiveButton("Adjuntar",(d,w)->sendAttachment()).show();
+    }
+    private void reopenAttachment(String kind,String id){
+        JSONObject r=find(kind,id);
+        if(r.optString("id").isEmpty()){show("Hoy");return;}
+        if(kind.equals("visits"))openVisit(r);else detail(r,kind);
+    }
+    private void sendAttachment(){
+        if(!logged||attachmentUri==null||!ownerPrefix().equals(attachmentOwner)){notice("Seleccioná el archivo nuevamente.");return;}
+        final android.net.Uri uri=attachmentUri;
+        final String kind=attachmentKind,id=attachmentParent,key=attachmentKey,mime=attachmentMime,filename=attachmentName;
+        job("Adjuntando archivo…",()->{
+            ByteArrayOutputStream out=new ByteArrayOutputStream();
+            try(InputStream input=getContentResolver().openInputStream(uri)){
+                if(input==null)throw new ApiError("No se pudo leer el archivo.");
+                byte[] buffer=new byte[8192];int n;
+                while((n=input.read(buffer))!=-1){if(out.size()+n>10*1024*1024)throw new ApiError("El archivo supera 10 MB.");out.write(buffer,0,n);}
+            }
+            if(out.size()==0)throw new ApiError("El archivo está vacío.");
+            return requestBytes("POST","/api/"+kind+"/"+enc(id)+"/agent-attachments?name="+enc(filename),out.toByteArray(),mime,key);
+        },saved->{
+            if(!id.equals(saved.optString("record_id"))||saved.optString("id").isEmpty()){notice("Respuesta de carga inválida.");return;}
+            JSONArray files=rows("files"),updated=new JSONArray();
+            for(int i=0;i<files.length();i++){JSONObject f=files.optJSONObject(i);if(f!=null&&!saved.optString("id").equals(f.optString("id")))updated.put(f);}
+            updated.put(saved);state.put("files",updated);clearAttachment();reopenAttachment(kind,id);notice("Archivo adjuntado al expediente.");
+        });
+        // Expose the retry action before any network result; keep the same request key.
+        reopenAttachment(kind,id);notice("Adjuntando archivo…");
     }
     private void toggleRecord(){
         if(recorder!=null){finishRecord();return;}

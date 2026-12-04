@@ -582,6 +582,55 @@ class Handler(BaseHTTPRequestHandler):
                     v['transcriptionJobId']=None
                     put(conn,'visits',v)
                     return self.reply(201,v)
+                attachment=re.fullmatch(r'/api/(clients|visits)/([^/]+)/agent-attachments',path)
+                if attachment and method=='POST':
+                    actor=self.current_user
+                    if actor['role']!='advisor' or actor.get('workspaceKind')!='agency':
+                        return self.reply(403,{'error':'Esta carga corresponde al asesor.'})
+                    kind,rid=attachment.groups()
+                    parent=self.get_record(conn,rid,kind)
+                    if kind=='visits' and parent.get('status')!='Borrador':
+                        return self.reply(409,{'error':'La visita confirmada no admite nuevos archivos.'})
+                    key=self.headers.get('Idempotency-Key','')
+                    if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',key):
+                        raise ValueError('Identificador de archivo inválido')
+                    mime=self.headers.get('Content-Type','')
+                    formats={'application/pdf':('.pdf',b'%PDF-'),'image/jpeg':('.jpg',b'\xff\xd8\xff'),'image/png':('.png',b'\x89PNG\r\n\x1a\n'),'image/webp':('.webp',b'RIFF')}
+                    if mime not in formats: raise ValueError('Usá PDF, JPEG, PNG o WebP')
+                    ext,signature=formats[mime]
+                    raw=self.body(raw=True,limit=10*1024*1024)
+                    if len(raw)<12 or len(raw)!=int(self.headers.get('Content-Length','0')) or not raw.startswith(signature) or (mime=='image/webp' and raw[8:12]!=b'WEBP'):
+                        raise ValueError('Archivo incompleto o formato inválido')
+                    filename=Path(query.get('name',['adjunto'+ext])[0]).name
+                    filename=re.sub(r'[\x00-\x1f\x7f/\\\\]','_',filename).strip()[:150] or 'adjunto'
+                    if not filename.lower().endswith(ext): filename+=ext
+                    fid=str(uuid.uuid5(uuid.NAMESPACE_URL,'nexo-agent-attachment/'+actor['workspaceId']+'/'+actor['id']+'/'+key))
+                    storage=fid+ext
+                    target=UPLOADS/storage
+                    digest=hashlib.sha256(raw).hexdigest()
+                    existing=conn.execute('SELECT * FROM files WHERE id=?',(fid,)).fetchone()
+                    if existing:
+                        if existing['record_id']!=rid or existing['mime']!=mime or existing['filename']!=filename or existing['size']!=len(raw) or existing['storage']!=storage or not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
+                            return self.reply(409,{'error':'El identificador ya se utilizó con otro archivo.'})
+                        return self.reply(200,{k:existing[k] for k in ('id','record_id','filename','mime','size','created')})
+                    usage=conn.execute('SELECT count(*),coalesce(sum(size),0) FROM files WHERE record_id=?',(rid,)).fetchone()
+                    if usage[0]>=30 or usage[1]+len(raw)>100*1024*1024:
+                        return self.reply(409,{'error':'Límite de adjuntos del expediente alcanzado.'})
+                    if target.exists():
+                        if not target.is_file() or hashlib.sha256(target.read_bytes()).hexdigest()!=digest:
+                            return self.reply(409,{'error':'Existe una carga diferente.'})
+                    else:
+                        temporary=UPLOADS/(fid+'.'+uuid.uuid4().hex+'.part')
+                        try:
+                            with temporary.open('xb') as f:
+                                f.write(raw);f.flush();os.fsync(f.fileno())
+                            os.link(temporary,target)
+                        finally:
+                            temporary.unlink(missing_ok=True)
+                    created=now()
+                    conn.execute('INSERT INTO files VALUES(?,?,?,?,?,?,?)',(fid,rid,filename,mime,len(raw),storage,created))
+                    conn.execute('INSERT INTO audit(action,record_id,created) VALUES(?,?,?)',('agent_attachment',rid,created))
+                    return self.reply(201,{'id':fid,'record_id':rid,'filename':filename,'mime':mime,'size':len(raw),'created':created})
                 if path == '/api/files' and method=='POST':
                     rid=query.get('recordId',[''])[0]; self.get_record(conn,rid)
                     parent_kind=conn.execute('SELECT kind FROM records WHERE id=?',(rid,)).fetchone()['kind']

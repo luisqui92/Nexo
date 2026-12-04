@@ -155,6 +155,39 @@ class TeamAccess(unittest.TestCase):
         self.assertEqual(request('GET','/api/files/'+first['data']['audioId'],cookie=self.cb)['status'],404)
         self.assertEqual(request('GET','/api/files/'+first['data']['audioId'])['status'],200)
 
+    def test_agent_attachments_scope_format_and_replay(self):
+        import uuid
+        rid=self.client['id']
+        path='/api/clients/'+rid+'/agent-attachments?name=evidence.pdf'
+        payload=b'%PDF-1.7 fixture'
+        key=str(uuid.uuid4())
+        def upload(path=path,cookie=self.ca,raw=payload,mime='application/pdf',request_key=key):
+            return request('POST',path,raw=raw,mime=mime,cookie=cookie,
+                           extra_headers={'Idempotency-Key':request_key})
+        self.assertEqual(upload(cookie=self.cb)['status'],404)
+        self.assertEqual(upload(cookie=flows.AUTH_COOKIE)['status'],403)
+        self.assertEqual(upload(raw=b'not a pdf document')['status'],400)
+        self.assertEqual(upload(mime='text/html')['status'],400)
+        first=upload();self.assertEqual(first['status'],201,first)
+        replay=upload();self.assertEqual(replay['status'],200,replay)
+        self.assertEqual(first['data']['id'],replay['data']['id'])
+        self.assertEqual(upload(raw=payload+b'other')['status'],409)
+        fid=first['data']['id']
+        self.assertEqual(request('GET','/api/files/'+fid,cookie=self.cb)['status'],404)
+        self.assertEqual(request('GET','/api/files/'+fid)['status'],200)
+        self.assertEqual(request('GET','/api/files/'+fid,cookie=self.ca)['status'],200)
+        self.assertEqual(upload('/api/properties/'+self.property['id']+'/agent-attachments')['status'],404)
+        with server.db() as conn:
+            self.assertEqual(conn.execute('SELECT count(*) FROM files WHERE record_id=?',(rid,)).fetchone()[0],1)
+        v=self.visit()
+        visit_path='/api/visits/'+v['id']+'/agent-attachments?name=visit.pdf'
+        self.assertEqual(upload(visit_path,request_key=str(uuid.uuid4()))['status'],201)
+        with server.db() as conn:
+            row=server.record(conn,v['id'],'visits')
+            row['status']='Confirmada'
+            server.put(conn,'visits',row)
+        self.assertEqual(upload(visit_path,request_key=str(uuid.uuid4()))['status'],409)
+
     def test_agent_client_edit_and_calendar_scope(self):
         cid=self.client['id']
         patch={'name':'Cliente actualizado','email':'fixture@example.test','currency':'BOB',
