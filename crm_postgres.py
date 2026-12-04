@@ -30,11 +30,21 @@ def page_in_transaction(conn, user, kind, limit, after=''):
         "SELECT set_config('nexo.workspace_id', %s, true), "
         "set_config('nexo.user_id', %s, true), set_config('nexo.user_role', %s, true)",
         (user['workspaceId'], user['id'], user['role']))
+    # Repeat the already-enforced RLS scope as query predicates so PostgreSQL
+    # can choose the matching indexes. RLS remains the authorization boundary.
+    scope = ''
+    params = [user['workspaceId'], kind, after]
+    if user['role'] == 'advisor':
+        if kind == 'properties':
+            scope = " AND jsonb_typeof(body->'advisorIds')='array' AND (body->'advisorIds') ? %s"
+        else:
+            scope = " AND jsonb_typeof(body->'advisorId')='string' AND body->>'advisorId'=%s"
+        params.append(user['id'])
     rows = conn.execute(
         'SELECT id,body FROM nexo.records '
-        'WHERE workspace_id=%s AND kind=%s AND id COLLATE "C" > %s '
-        'ORDER BY id COLLATE "C" LIMIT %s',
-        (user['workspaceId'], kind, after, limit + 1)).fetchall()
+        'WHERE workspace_id=%s AND kind=%s AND id COLLATE "C" > %s' +
+        scope + ' ORDER BY id COLLATE "C" LIMIT %s',
+        (*params, limit + 1)).fetchall()
     items = []
     for _, body in rows[:limit]:
         obj = {**body, 'workspaceId': user['workspaceId']}

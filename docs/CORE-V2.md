@@ -348,3 +348,8 @@ No subir snapshots, archivos privados ni credenciales a GitHub.
 
 ### Corrección CI 12K
 - Run 47372821381: 3/4; el runner no encuentra postgresql-client-16 por apt y no llega a ejecutar el round-trip. Usa las utilidades PG16 del contenedor PostgreSQL de CI existente, con stdin/stdout sin copiar archivos al contenedor. Separa parámetros libpq en variables de entorno, y psql lee explícitamente -f - con transacción única. No se omite ninguna prueba; nueva validación pendiente.
+
+## Fase 12L — Rendimiento y concurrencia de laboratorio
+- CI de recuperación 12K aprobada (47376471159). Migración 0033 añade índices de cursor con collation C, cartera por asesor e índice GIN de asignaciones. Consultas CRM y coincidencias explicitan filtros de asesor además de RLS (que sigue activo). No se cambia el contrato de acceso.
+- test_postgres_load: 25.200 registros sintéticos, cuatro inmobiliarias, ocho sesiones de asesores simultáneas, pool de cuatro conexiones, 132 lecturas medidas (clientes paginados, inmuebles, coincidencias, agenda y reportes) más comprobaciones de rechazo. Registra p95/máximo/tiempo global en NEXO_LOAD; umbral amplio de regresión p95 <5s, no SLA. Sin tráfico HTTP real, usuarios reales, escritura sostenida, S3 ni IA de pago. No demuestra capacidad productiva. CI pendiente.
+- Próximos bloqueos de lanzamiento: bootstrap/migraciones y configuración segura de servidor, frontend Gerencia y APK conectados a Core v2, pruebas HTTPS en dispositivo, verificación/recuperación S3, fotos públicas/moderación antes de abrir marketplace, MFA y seguridad de borde. Piloto cerrado primero; no activar proveedores ni publicitar servicio sin comprobar límites, backups y recuperación. Main y AWS intactos.

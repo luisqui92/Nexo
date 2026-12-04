@@ -117,12 +117,17 @@ def matching_page(pool,headers,rid,limit=25,after='',mode='compatible'):
                 keys.append(k);expressions.append(expr+' AS check_'+str(len(keys)))
                 args.extend([preferences['currency'],v] if k=='budget' else [[z.lower() for z in v]] if k=='zones' else [v])
             columns=(','+','.join(expressions)) if expressions else ''
+            scope=""
+            scoped_args=[wid,after]
+            if role=='advisor':
+                scope=" AND jsonb_typeof(body->'advisorIds')='array' AND (body->'advisorIds') ? %s"
+                scoped_args.append(uid)
             query=("SELECT * FROM (SELECT id,body"+columns+" FROM nexo.records "
-                   "WHERE workspace_id=%s AND kind='properties' AND body->>'status'='Disponible' AND id COLLATE \"C\">%s) q")
+                   "WHERE workspace_id=%s AND kind='properties' AND body->>'status'='Disponible' AND id COLLATE \"C\">%s"+scope+") q")
             if mode=='compatible' and keys:
                 query+=' WHERE '+' AND '.join('check_'+str(i)+' IS TRUE' for i in range(1,len(keys)+1))
             query+=' ORDER BY id COLLATE "C" LIMIT %s'
-            records=conn.execute(query,(*args,wid,after,limit+1)).fetchall()
+            records=conn.execute(query,(*args,*scoped_args,limit+1)).fetchall()
             items=[]
             for record in records[:limit]:
                 _,body,*checks=record
