@@ -87,22 +87,42 @@ def openai_key(): return ai_services.openai_key(DATA)
 def transcription_provider(): return ai_services.provider(DATA,transcription_key())
 def transcription_ready(): return ai_services.configured(DATA,transcription_key())
 
+def submit_openai_job(jid,key):
+    # Caller holds LOCK; worker cannot begin until the enclosing transaction commits.
+    if jid in ACTIVE_TRANSCRIPTIONS: return
+    ACTIVE_TRANSCRIPTIONS.add(jid)
+    try: TRANSCRIPTION_POOL.submit(process_openai_job,jid,key)
+    except Exception: ACTIVE_TRANSCRIPTIONS.discard(jid);raise
+
 def process_openai_job(jid, key):
+    dispatched=False
     try:
         with LOCK,db() as conn:
             job=record(conn,jid,'transcription_jobs')
+            if job.get('status')!='queued': return
             f=conn.execute('SELECT * FROM files WHERE id=?',(job['fileId'],)).fetchone()
             if not f: raise ValueError('Audio no encontrado')
+            parent=record(conn,f['record_id'])
+            if parent.get('workspaceId')!=job['workspaceId']: raise ValueError('Audio no disponible')
+            enabled=conn.execute('SELECT active,ai_enabled FROM workspaces WHERE id=?',(job['workspaceId'],)).fetchone()
+            if not enabled or not enabled['active'] or not enabled['ai_enabled']: raise ValueError('IA deshabilitada')
             audio=(UPLOADS/f['storage']).read_bytes()
+            if len(audio)!=f['size'] or not 0<len(audio)<=ai_services.MAX_OPENAI_AUDIO: raise ValueError('Audio incompleto o demasiado grande')
             job['status']='processing';put(conn,'transcription_jobs',job)
+        # Durable processing marker before crossing the external billing boundary.
+        dispatched=True
         text=ai_services.transcribe(audio,f['filename'],f['mime'],key,job['model'])
         with LOCK,db() as conn:
             job=record(conn,jid,'transcription_jobs')
             job.update(status='completed',text=text,completedAt=now());put(conn,'transcription_jobs',job)
     except Exception as error:
-        message=str(error) if isinstance(error,ValueError) else ('OpenAI rechazó la solicitud ('+str(error.code)+'). Revisá tu clave, saldo y permisos.' if isinstance(error,urllib.error.HTTPError) else 'No se pudo completar la transcripción. El audio se conserva; comprobá la conexión y volvé a intentar.')
+        rejected=isinstance(error,urllib.error.HTTPError) and error.code in (400,401,403,404,413,415,422,429)
+        unknown=dispatched and not rejected
+        message=('Resultado de OpenAI incierto. No se reenviará automáticamente; el audio sigue guardado.' if unknown else
+                 'OpenAI rechazó la solicitud ('+str(error.code)+'). Revisá tu clave, saldo y permisos.' if rejected else
+                 'No se pudo preparar el audio. El archivo se conserva.')
         with LOCK,db() as conn:
-            job=record(conn,jid,'transcription_jobs');job.update(status='error',error=message);put(conn,'transcription_jobs',job)
+            job=record(conn,jid,'transcription_jobs');job.update(status='error',error=message,outcomeUnknown=unknown);put(conn,'transcription_jobs',job)
     finally:
         with LOCK: ACTIVE_TRANSCRIPTIONS.discard(jid)
 
@@ -713,14 +733,23 @@ class Handler(BaseHTTPRequestHandler):
                         if f['mime'] not in ('audio/webm','audio/mp4','audio/mpeg','audio/mp3','audio/wav','audio/x-wav','audio/m4a','audio/x-m4a'):
                             raise ValueError('Para OpenAI usá WebM, MP3, M4A, MP4 o WAV.')
                         for existing in self.list_records(conn,'transcription_jobs'):
-                            if existing.get('provider')=='openai' and existing.get('fileId')==fid and existing.get('status') in ('queued','processing','completed'):
-                                if existing.get('status')=='completed' or existing['id'] in ACTIVE_TRANSCRIPTIONS:
-                                    return self.reply(202,{'jobId':existing['id']})
+                            if existing.get('provider')!='openai' or existing.get('fileId')!=fid: continue
+                            status=existing.get('status')
+                            if status=='completed' or (status=='error' and existing.get('outcomeUnknown') is not False):
+                                return self.reply(202,{'jobId':existing['id']})
+                            if status=='processing':
+                                if existing['id'] not in ACTIVE_TRANSCRIPTIONS:
+                                    existing.update(status='error',outcomeUnknown=True,error='El servidor se reinició durante el procesamiento. Resultado incierto; no se reenviará automáticamente.')
+                                    put(conn,'transcription_jobs',existing)
+                                return self.reply(202,{'jobId':existing['id']})
+                            if status=='queued':
+                                submit_openai_job(existing['id'],key)
+                                return self.reply(202,{'jobId':existing['id']})
+                        if len(ACTIVE_TRANSCRIPTIONS)>=20:
+                            return self.reply(429,{'error':'Hay transcripciones pendientes. Consultá nuevamente más tarde.'})
                         jid='oa-'+str(uuid.uuid4())
                         put(conn,'transcription_jobs',{'id':jid,'fileId':fid,'provider':'openai','model':ai_services.audio_model(DATA),'status':'queued','createdAt':now(),'workspaceId':self.current_user['workspaceId']})
-                        ACTIVE_TRANSCRIPTIONS.add(jid)
-                        try: TRANSCRIPTION_POOL.submit(process_openai_job,jid,key)
-                        except Exception: ACTIVE_TRANSCRIPTIONS.discard(jid);raise
+                        submit_openai_job(jid,key)
                         return self.reply(202,{'jobId':jid})
                     key=transcription_key()
                     if not key: return self.reply(503,{'error':'La transcripción de archivos necesita ASSEMBLYAI_API_KEY. Podés usar el texto capturado en vivo o pegar una transcripción.'})
@@ -734,10 +763,10 @@ class Handler(BaseHTTPRequestHandler):
                     if not re.fullmatch(r'[\w-]+',jid): raise ValueError('Identificador inválido')
                     job=self.get_record(conn,jid,'transcription_jobs')
                     if job.get('provider')=='openai':
-                        if job.get('status') in ('queued','processing') and jid not in ACTIVE_TRANSCRIPTIONS:
-                            job.update(status='error',error='El servidor se reinició durante el procesamiento. El audio se conserva; volvé a transcribirlo.')
+                        if job.get('status')=='processing' and jid not in ACTIVE_TRANSCRIPTIONS:
+                            job.update(status='error',outcomeUnknown=True,error='El servidor se reinició durante el procesamiento. Resultado incierto; no se reenviará automáticamente.')
                             put(conn,'transcription_jobs',job)
-                        return self.reply(200,{'status':job['status'],'text':job.get('text',''),'error':job.get('error')})
+                        return self.reply(200,{'status':job['status'],'text':job.get('text',''),'error':job.get('error'),'outcomeUnknown':job.get('outcomeUnknown',False),'resumeRequired':job.get('status')=='queued' and jid not in ACTIVE_TRANSCRIPTIONS})
                     key=transcription_key()
                     if not key: return self.reply(503,{'error':'Servicio no configurado'})
                     request=urllib.request.Request('https://api.assemblyai.com/v2/transcript/'+jid,headers={'Authorization':key})

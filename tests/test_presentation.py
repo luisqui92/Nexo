@@ -109,9 +109,35 @@ class PresentationFlow(unittest.TestCase):
         with patch.object(server.TRANSCRIPTION_POOL,'submit'):
             restarted=request('POST','/api/transcribe',{'fileId':f['id']})['data']['jobId']
         server.ACTIVE_TRANSCRIPTIONS.discard(restarted)
-        self.assertIn('reinició',request('GET','/api/transcribe/'+restarted)['data']['error'])
+        pending=request('GET','/api/transcribe/'+restarted)['data']
+        self.assertEqual(pending['status'],'queued');self.assertTrue(pending['resumeRequired'])
+        with patch.object(server.TRANSCRIPTION_POOL,'submit') as submit:
+            self.assertEqual(request('POST','/api/transcribe',{'fileId':f['id']})['data']['jobId'],restarted)
+            submit.assert_called_once()
+        server.ACTIVE_TRANSCRIPTIONS.discard(restarted)
+        with server.db() as conn:
+            row=server.record(conn,restarted,'transcription_jobs');row['status']='processing';server.put(conn,'transcription_jobs',row)
+        stopped=request('GET','/api/transcribe/'+restarted)['data']
+        self.assertIn('reinició',stopped['error']);self.assertTrue(stopped['outcomeUnknown'])
+        with patch.object(server.TRANSCRIPTION_POOL,'submit') as submit:
+            self.assertEqual(request('POST','/api/transcribe',{'fileId':f['id']})['data']['jobId'],restarted)
+            submit.assert_not_called()
         with server.db() as conn: conn.execute('UPDATE files SET size=? WHERE id=?',(ai_services.MAX_OPENAI_AUDIO+1,f['id']))
         self.assertEqual(request('POST','/api/transcribe',{'fileId':f['id']})['status'],400)
+
+    def test_ambiguous_provider_failure_is_not_replayed(self):
+        v,f=self.audio();self.configure()
+        with patch.object(server.TRANSCRIPTION_POOL,'submit'):
+            jid=request('POST','/api/transcribe',{'fileId':f['id']})['data']['jobId']
+        with patch('ai_services.transcribe',side_effect=TimeoutError('uncertain')) as provider:
+            server.process_openai_job(jid,server.openai_key())
+            server.process_openai_job(jid,server.openai_key())
+            provider.assert_called_once()
+        result=request('GET','/api/transcribe/'+jid)['data']
+        self.assertEqual(result['status'],'error');self.assertTrue(result['outcomeUnknown'])
+        with patch.object(server.TRANSCRIPTION_POOL,'submit') as submit:
+            self.assertEqual(request('POST','/api/transcribe',{'fileId':f['id']})['data']['jobId'],jid)
+            submit.assert_not_called()
 
     def test_multipart_spanish_request_and_speaker_model(self):
         for model,expected in [('gpt-4o-mini-transcribe',b'name="language"'),('gpt-transcribe',b'name="languages[]"'),('gpt-4o-transcribe-diarize',b'name="chunking_strategy"')]:

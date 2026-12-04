@@ -482,7 +482,7 @@ public final class MainActivity extends Activity {
             if(pendingForVisit(v.optString("id")))action(content,"Ver grabación pendiente",true,()->show("Hoy"));
             else action(content,"Grabar conversación",true,this::toggleRecord);
         }
-        if(!v.optString("audioId","").isEmpty()&&!v.isNull("audioId"))action(content,"Transcribir audio",false,this::transcribe);
+        if(!v.optString("audioId","").isEmpty()&&!v.isNull("audioId"))action(content,value(v,"transcriptionJobId").isEmpty()?"Transcribir audio":"Consultar transcripción",false,this::transcribe);
         transcript=field(content,"Transcripción / notas",v.optString("transcript",""),false,true);
         action(content,"Guardar borrador",false,()->saveText(false));
         if(!pendingForVisit(v.optString("id")))action(content,"Preparar hoja de visita",true,()->saveText(true));
@@ -685,22 +685,53 @@ public final class MainActivity extends Activity {
     }
     private void transcribe(){
         JSONObject v=visit;
-        job("Transcribiendo con el servidor…",()->{
-            String vid=enc(v.getString("id"));String jid=v.optString("transcriptionJobId","");
-            if(jid.isEmpty()||v.isNull("transcriptionJobId")){
-                jid=request("POST","/api/transcribe",obj("fileId",v.getString("audioId"))).getString("jobId");
-                request("PATCH","/api/visits/"+vid,obj("transcriptionJobId",jid));
+        if(!transcript.getText().toString().trim().equals(v.optString("transcript","").trim())){
+            notice("Guardá primero las notas de esta visita.");return;
+        }
+        job("Consultando transcripción…",()->{
+            String path="/api/visits/"+enc(v.getString("id"));
+            JSONObject fresh=request("GET",path,null);
+            if(!"Borrador".equals(fresh.optString("status")))throw new ApiError("La visita ya fue confirmada.");
+            String audio=fresh.optString("audioId","");
+            if(audio.isEmpty()||fresh.isNull("audioId"))throw new ApiError("La visita no tiene audio sincronizado.");
+            String jid=value(fresh,"transcriptionJobId");
+            if(jid.isEmpty()){
+                jid=request("POST","/api/transcribe",obj("fileId",audio)).getString("jobId");
+                fresh=request("PATCH",path,obj("transcriptionJobId",jid));
             }
-            for(int i=0;i<60;i++){
-                JSONObject t=request("GET","/api/transcribe/"+enc(jid),null);
-                if("completed".equals(t.optString("status")))return request("PATCH","/api/visits/"+vid,obj(
-                    "transcript",t.optString("text"),"transcriptSource","audio","transcriptionJobId",JSONObject.NULL));
-                if("error".equals(t.optString("status"))){
-                    request("PATCH","/api/visits/"+vid,obj("transcriptionJobId",JSONObject.NULL));throw new ApiError("No se pudo transcribir. El audio sigue guardado.");}
-                Thread.sleep(2500);
+            JSONObject result=request("GET","/api/transcribe/"+enc(jid),null);
+            if(result.optBoolean("resumeRequired")){
+                String resumed=request("POST","/api/transcribe",obj("fileId",audio)).getString("jobId");
+                if(!jid.equals(resumed))fresh=request("PATCH",path,obj("transcriptionJobId",resumed));
+                result=request("GET","/api/transcribe/"+enc(resumed),null);
             }
-            throw new ApiError("El trabajo sigue pendiente. Actualizá visitas para consultar su estado.");
-        },this::openVisit);
+            return obj("visit",fresh,"result",result);
+        },r->{
+            JSONObject fresh=r.getJSONObject("visit"),result=r.getJSONObject("result");
+            openVisit(fresh);
+            String status=result.optString("status");
+            if(status.equals("completed")){
+                String converted=result.optString("text");
+                if(converted.trim().isEmpty()){notice("No se detectó texto en el audio.");return;}
+                new AlertDialog.Builder(this).setTitle("Transcripción disponible")
+                    .setMessage("¿Incorporar el texto de la grabación? Reemplazará las notas y la hoja anterior de esta visita.")
+                    .setNegativeButton("Conservar notas",null).setPositiveButton("Incorporar",(d,w)->job("Guardando transcripción…",()->{
+                        String path="/api/visits/"+enc(fresh.getString("id"));
+                        JSONObject current=request("GET",path,null);
+                        if(!value(current,"audioId").equals(value(fresh,"audioId"))||
+                           !value(current,"transcriptionJobId").equals(value(fresh,"transcriptionJobId"))||
+                           !value(current,"transcript").equals(value(fresh,"transcript"))||
+                           !Objects.equals(String.valueOf(current.opt("sheet")),String.valueOf(fresh.opt("sheet"))))
+                            throw new ApiError("La visita cambió. Actualizala antes de incorporar el texto.");
+                        return request("PATCH",path,obj("transcript",converted,"transcriptSource","audio","transcriptionJobId",JSONObject.NULL,"sheet",JSONObject.NULL));
+                    },saved->{openVisit(saved);notice("Transcripción guardada.");})).show();
+            }else if(status.equals("error")){
+                if(result.optBoolean("outcomeUnknown"))notice("Resultado incierto. Audio conservado; no se reenviará automáticamente.");
+                else new AlertDialog.Builder(this).setTitle("No se pudo transcribir")
+                    .setMessage("La grabación sigue guardada. Podés conservar el trabajo o liberar la referencia para intentar de nuevo.")
+                    .setNegativeButton("Conservar",null).setPositiveButton("Liberar referencia",(d,w)->job("Actualizando visita…",()->request("PATCH","/api/visits/"+enc(fresh.getString("id")),obj("transcriptionJobId",JSONObject.NULL)),this::openVisit)).show();
+            }else notice("Transcripción pendiente. Podés seguir trabajando y volver a consultarla.");
+        });
     }
     private void saveText(boolean analyse){
         JSONObject v=visit;String value=transcript.getText().toString().trim();
