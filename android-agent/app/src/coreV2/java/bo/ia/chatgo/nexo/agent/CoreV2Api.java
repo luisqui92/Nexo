@@ -7,7 +7,7 @@ import java.util.*;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.*;
 
-/** Read-only laboratory transport. No legacy API or fallback. */
+/** Laboratory transport with narrow client writes. No legacy API or fallback. */
 final class CoreV2Api {
     static final String BASE="https://app.chatgo.ia.bo";
     static final String PREFIX="/api/v2/";
@@ -71,11 +71,38 @@ final class CoreV2Api {
             throw new IOException("Cursor inválido");
         return result;
     }
+    private JSONObject checkedClient(JSONObject response,String expected)throws Exception{
+        JSONObject item=response.getJSONObject("item");
+        String id=item.optString("id");
+        if(!validId(id)||(!expected.isEmpty()&&!expected.equals(id))||
+           !workspace.equals(item.optString("workspaceId"))||!actor.equals(item.optString("advisorId"))||
+           response.getLong("revision")<1)throw new IOException("Expediente inválido");
+        return response;
+    }
+    JSONObject client(String id)throws Exception{
+        if(!validId(id))throw new IOException("Identificador inválido");
+        verify();
+        return checkedClient(request("GET","crm/clients/"+id,null),id);
+    }
+    JSONObject createClient(JSONObject payload,String key)throws Exception{
+        if(key==null||!key.matches("[A-Za-z0-9_-]{16,128}"))throw new IOException("Solicitud inválida");
+        verify();
+        return checkedClient(request("POST","crm/clients",payload,key),"");
+    }
+    JSONObject editClient(String id,long revision,JSONObject patch)throws Exception{
+        if(!validId(id)||revision<1)throw new IOException("Revisión inválida");
+        verify();
+        return checkedClient(request("PATCH","crm/clients/"+id,new JSONObject().put("revision",revision).put("patch",patch)),id);
+    }
     private JSONObject request(String method,String path,JSONObject body)throws Exception{
+        return request(method,path,body,null);
+    }
+    private JSONObject request(String method,String path,JSONObject body,String key)throws Exception{
         HttpsURLConnection c=(HttpsURLConnection)new URL(BASE+PREFIX+path).openConnection();
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(10000);c.setReadTimeout(15000);
         c.setRequestMethod(method);c.setRequestProperty("Accept","application/json");
         c.setRequestProperty("Cache-Control","no-store");c.setUseCaches(false);
+        if(key!=null)c.setRequestProperty("Idempotency-Key",key);
         if(!cookie.isEmpty())c.setRequestProperty("Cookie",cookie);
         try{
             if(body!=null){
@@ -86,6 +113,9 @@ final class CoreV2Api {
             int code=c.getResponseCode();
             if(code==401){clear();throw new Failure(401,"Usuario, contraseña o sesión no válidos.");}
             if(code==429)throw new Failure(429,"Demasiadas solicitudes. Intentá más tarde.");
+            if(code==409)throw new Failure(409,"El expediente cambió o la solicitud ya fue utilizada. Revisá antes de continuar.");
+            if(code==404)throw new Failure(404,"Expediente no disponible o acceso retirado.");
+            if(code==400)throw new Failure(400,"Revisá los datos del expediente.");
             if(code<200||code>=300)throw new Failure(code,"Core v2 no está disponible para esta solicitud.");
             String type=c.getContentType();
             if(type==null||!"application/json".equalsIgnoreCase(type.split(";",2)[0].trim()))throw new IOException("Respuesta inválida");

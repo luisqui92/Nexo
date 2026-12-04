@@ -27,6 +27,8 @@ public final class CoreV2Activity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private final Handler ui=new Handler(Looper.getMainLooper());
     private JSONObject profile;
+    private JSONObject pendingCreate;
+    private String pendingKey="";
     private LinearLayout root,body;
     private TextView status;
     private int selected=0;
@@ -125,8 +127,8 @@ public final class CoreV2Activity extends Activity {
         status.setText(message==null?"No se pudo consultar Core v2. Revisá la conexión y el servidor de prueba.":message);
     }
     private void login(){
-        profile=null;recheck=false;
-        frame("Tu cartera","Laboratorio de consultas. Solo lectura; no se envían cambios al CRM.",false);
+        profile=null;recheck=false;pendingCreate=null;pendingKey="";
+        frame("Tu cartera","Laboratorio Core v2 · clientes y consultas de cartera.",false);
         EditText name=field("Usuario",false),pass=field("Contraseña",true);
         action("Iniciar sesión",true,()->{
             String u=name.getText().toString().trim(),p=pass.getText().toString();
@@ -143,6 +145,7 @@ public final class CoreV2Activity extends Activity {
         task("Consultando…",()->api.page(kind,cursor),r->{
             JSONArray records=r.getJSONArray("items");
             frame(LABELS[index],profile.optString("name")+" · Consulta de cartera",true);
+            if(kind.equals("clients"))action(pendingCreate==null?"Registrar cliente":"Revisar alta pendiente",true,()->clientForm(null,cursor));
             if(records.length()==0)body.addView(text("No hay expedientes asignados en esta página.",15,MUTED,false));
             for(int i=0;i<records.length();i++){
                 JSONObject record=records.getJSONObject(i);showRow(kind,record,cursor);
@@ -174,8 +177,11 @@ public final class CoreV2Activity extends Activity {
         row.addView(text(title(kind,record),16,INK,true));gap(row,4);
         TextView description=text(subtitle(kind,record),13,MUTED,false);description.setMaxLines(2);row.addView(description);
         row.setFocusable(true);row.setClickable(true);
-        row.setOnClickListener(v->{if(!busy)detail(kind,record,cursor);});
+        row.setOnClickListener(v->{if(!busy){if(kind.equals("clients"))openClient(record.optString("id"),cursor);else detail(kind,record,cursor);}});
         body.addView(row,new LinearLayout.LayoutParams(-1,-2));rule();
+    }
+    private void openClient(String id,String cursor){
+        task("Consultando expediente…",()->api.client(id),result->clientForm(result,cursor));
     }
     private void detail(String kind,JSONObject record,String cursor){
         frame(title(kind,record),subtitle(kind,record),true);
@@ -199,8 +205,89 @@ public final class CoreV2Activity extends Activity {
         action("Volver a la cartera",false,()->load(cursor));
         action("Cerrar sesión",false,this::logout);
     }
+    private EditText contactField(String label,String value,int max,boolean multiline,int inputType){
+        body.addView(text(label,13,MUTED,true));gap(body,6);
+        EditText e=new EditText(this);e.setTextColor(INK);e.setSaveEnabled(false);
+        e.setInputType(inputType|(multiline?InputType.TYPE_TEXT_FLAG_MULTI_LINE:0));
+        if(multiline){e.setMinLines(4);e.setGravity(Gravity.TOP);}else e.setSingleLine(true);
+        e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(max)});
+        e.setText(value);e.setBackground(surface(WHITE,LINE));e.setPadding(dp(12),dp(10),dp(12),dp(10));
+        body.addView(e,new LinearLayout.LayoutParams(-1,-2));gap(body,15);return e;
+    }
+    private Spinner choose(String label,String[] values){
+        body.addView(text(label,13,MUTED,true));
+        Spinner s=new Spinner(this);
+        s.setContentDescription(label);
+        s.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,values));
+        body.addView(s,new LinearLayout.LayoutParams(-1,dp(48)));gap(body,12);return s;
+    }
+    private void clientForm(JSONObject envelope,String cursor){
+        boolean edit=envelope!=null;
+        if(!edit&&pendingCreate!=null){
+            frame("Alta pendiente","No se confirmó la respuesta del servidor. Reintentá la misma solicitud para evitar duplicados.",true);
+            body.addView(text(pendingCreate.optString("name"),18,INK,true));gap(body,12);
+            action("Reintentar el mismo registro",true,()->submitCreate(cursor));
+            action("Volver a la cartera",false,()->load(cursor));
+            action("Descartar referencia de alta",false,()->new AlertDialog.Builder(this).setTitle("Descartar referencia")
+                .setMessage("El cliente podría haberse guardado. Consultá la cartera antes de crear otro registro.")
+                .setNegativeButton("Conservar",null).setPositiveButton("Descartar",(d,w)->{pendingCreate=null;pendingKey="";load("");}).show());
+            return;
+        }
+        JSONObject record=edit?envelope.optJSONObject("item"):new JSONObject();
+        if(record==null){error(null);return;}
+        String id=record.optString("id");long revision=edit?envelope.optLong("revision",0):0;
+        frame(edit?"Editar contacto":"Registrar cliente",edit?value(record,"role")+" · "+value(record,"currency"):"El cliente quedará en tu cartera.",true);
+        EditText name=contactField("Nombre y apellido",value(record,"name"),120,false,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        EditText phone=contactField("Teléfono",value(record,"phone"),60,false,InputType.TYPE_CLASS_PHONE);
+        EditText mail=contactField("Correo",value(record,"email"),254,false,InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        EditText notes=contactField("Notas",value(record,"notes"),4000,true,InputType.TYPE_CLASS_TEXT);
+        String[] roles={"Comprador","Propietario","Inquilino","Inversor"},currencies={"USD","BOB"};
+        Spinner type=edit?null:choose("Tipo de cliente",roles),currency=edit?null:choose("Moneda de referencia",currencies);
+        if(edit){
+            gap(body,8);body.addView(text("Los datos comerciales y la asignación permanecen sin cambios.",13,MUTED,false));
+        }
+        gap(body,12);
+        action("Guardar expediente",true,()->{
+            String n=name.getText().toString().trim(),m=mail.getText().toString().trim();
+            if(n.isEmpty()||(!m.isEmpty()&&!android.util.Patterns.EMAIL_ADDRESS.matcher(m).matches())){
+                status.setText("Revisá el nombre y correo.");return;
+            }
+            try{
+                JSONObject data=new JSONObject().put("name",n).put("phone",phone.getText().toString().trim())
+                    .put("email",m).put("notes",notes.getText().toString().trim());
+                if(edit){
+                    task("Guardando contacto…",()->api.editClient(id,revision,data),saved->{
+                        detail("clients",saved.getJSONObject("item"),cursor);
+                    });
+                }else{
+                    data.put("role",roles[type.getSelectedItemPosition()]).put("currency",currencies[currency.getSelectedItemPosition()]);
+                    pendingCreate=data;pendingKey=java.util.UUID.randomUUID().toString();
+                    submitCreate(cursor);
+                }
+            }catch(JSONException e){error("Revisá los datos del expediente.");}
+        });
+        if(edit)action("Recargar versión del servidor",false,()->new AlertDialog.Builder(this)
+            .setTitle("Recargar expediente").setMessage("Se descartarán los cambios que todavía no guardaste.")
+            .setNegativeButton("Cancelar",null).setPositiveButton("Recargar",(d,w)->openClient(id,cursor)).show());
+        action("Volver a la cartera",false,()->load(cursor));
+    }
+    private void submitCreate(String cursor){
+        if(pendingCreate==null||pendingKey.isEmpty())return;
+        final JSONObject data=pendingCreate;final String key=pendingKey;
+        // Keep the exact payload and key until the server confirms success.
+        frame("Registrando cliente",data.optString("name"),true);
+        action("Reintentar el mismo registro",true,()->submitCreate(cursor));
+        action("Volver a la cartera",false,()->load(cursor));
+        task("Guardando expediente…",()->api.createClient(data,key),saved->{
+            pendingCreate=null;pendingKey="";
+            detail("clients",saved.getJSONObject("item"),cursor);
+        });
+    }
     private void logout(){
         if(busy)return;
+        if(pendingCreate!=null){new AlertDialog.Builder(this).setTitle("Alta sin confirmar")
+            .setMessage("Si cerrás sesión perderás la referencia de reintento. El cliente podría estar registrado. Revisá la cartera antes de volver a crearlo.")
+            .setNegativeButton("Conservar sesión",null).setPositiveButton("Cerrar sesión",(d,w)->{pendingCreate=null;pendingKey="";logout();}).show();return;}
         // Hide information immediately. A network failure cannot keep data visible.
         profile=null;recheck=false;frame("Cerrando sesión","Eliminando el acceso local.",false);
         busy=true;

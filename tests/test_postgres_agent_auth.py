@@ -22,7 +22,7 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
         with psycopg.connect(DSN) as owner:
             self.assertEqual(owner.execute('SELECT current_database()').fetchone()[0],'nexo_test')
             self.assertIsNone(owner.execute("SELECT to_regnamespace('nexo')").fetchone()[0])
-            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0021_agent_auth.sql'):
+            for name in ('0001_baseline.sql','0002_crm_read_rls.sql','0003_session_read.sql','0004_client_write.sql','0005_client_create.sql','0021_agent_auth.sql'):
                 owner.execute((ROOT/'migrations/postgres'/name).read_text())
             for wid,kind in [('a','agency'),('b','agency'),('solo','independent')]:
                 owner.execute("INSERT INTO nexo.workspaces VALUES (%s,%s,%s,1,0,'2026-10-01')",(wid,wid,kind))
@@ -31,10 +31,10 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
             for rid,uid,wid in [('c1','ana','a'),('c2','bruno','a'),('c3','other','b')]:
                 owner.execute("INSERT INTO nexo.records VALUES (%s,'clients',%s,'2026-10-01',%s)",(rid,Jsonb({'id':rid,'advisorId':uid}),wid))
             owner.execute("CREATE ROLE nexo_auth_test LOGIN PASSWORD 'ci-auth-only-password' NOSUPERUSER NOBYPASSRLS")
-            owner.execute('GRANT nexo_authenticator,nexo_crm_reader TO nexo_auth_test')
+            owner.execute('GRANT nexo_authenticator,nexo_client_writer TO nexo_auth_test')
         try:
             dsn=make_conninfo(DSN,user='nexo_auth_test',password='ci-auth-only-password')
-            app=create_app(postgres_dsn=dsn,enable_agent_auth=True,pool_max_size=2)
+            app=create_app(postgres_dsn=dsn,enable_agent_auth=True,enable_client_writes=True,pool_max_size=2)
             login='/api/v2/auth/agent-login'
             async with app.router.lifespan_context(app),AsyncClient(transport=ASGITransport(app=app),base_url='http://localhost') as c:
                 for name in ('admin','solo','missing'):
@@ -58,6 +58,24 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 response=await c.get(url,headers=auth)
                 self.assertEqual(response.status_code,200,response.text)
                 self.assertEqual([x['id'] for x in response.json()['items']],['c1'])
+                payload={'name':'Cliente de prueba','role':'Comprador','currency':'BOB','phone':'123','notes':'Fixture'}
+                write_headers={**auth,'Idempotency-Key':'native-create-fixture-001'}
+                created=await c.post(url,headers=write_headers,json=payload)
+                self.assertEqual(created.status_code,201,created.text)
+                item=created.json()['item']
+                self.assertEqual(item['advisorId'],'ana')
+                self.assertEqual(item['workspaceId'],'a')
+                replay=await c.post(url,headers=write_headers,json=payload)
+                self.assertEqual(replay.status_code,200,replay.text)
+                self.assertEqual(replay.json(),created.json())
+                detail=url+'/'+item['id']
+                changed=await c.patch(detail,headers=auth,json={'revision':1,'patch':{'notes':'Actualizado'}})
+                self.assertEqual(changed.status_code,200,changed.text)
+                self.assertEqual(changed.json()['revision'],2)
+                self.assertEqual((await c.patch(detail,headers=auth,json={'revision':1,'patch':{'name':'Obsoleto'}})).status_code,409)
+                self.assertEqual((await c.patch(detail,headers=auth,json={'revision':2,'patch':{'advisorId':'bruno'}})).status_code,400)
+                self.assertEqual((await c.patch(url+'/c2',headers=auth,json={'revision':1,'patch':{'name':'Ajeno'}})).status_code,404)
+                self.assertEqual((await c.get(detail,headers=auth)).json(),changed.json())
                 with psycopg.connect(DSN) as owner:
                     owner.execute("UPDATE nexo.users SET active=0 WHERE id='ana'")
                 self.assertEqual((await c.get(me,headers=auth)).status_code,401)
@@ -83,4 +101,5 @@ class PostgresAgentAuth(unittest.IsolatedAsyncioTestCase):
                 owner.execute('DROP SCHEMA nexo CASCADE')
                 owner.execute('DROP ROLE nexo_auth_test')
                 owner.execute('DROP ROLE nexo_authenticator')
+                owner.execute('DROP ROLE nexo_client_writer')
                 owner.execute('DROP ROLE nexo_crm_reader')
